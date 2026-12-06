@@ -50,7 +50,7 @@ function renderSidebox() {
   const last = S.settings.lastRun;
   $('#sidebox').innerHTML = S.status.running
     ? `<b>Оновлення триває</b>${esc(S.status.text || '')}`
-    : `<b>Наступне оновлення</b>${next ? (next <= Date.now() ? 'найближчим часом' : dt(next)) : 'після першої публікації'}<br>Останнє: ${last ? dt(last) : 'ще не було'}`;
+    : `<b>Наступне оновлення</b>${next ? (next <= Date.now() ? 'найближчим часом' : dt(next)) : 'після першої публікації'}<br>Останнє: ${last ? dt(last) : 'ще не було'}<br>Розширення: ${Ext.version() ? esc(Ext.version()) + (verLess(Ext.version(), EXT_LATEST) ? ' (є нова ' + EXT_LATEST + ')' : ' ✓') : 'не встановлене'}`;
 }
 
 function statusBar() {
@@ -61,6 +61,9 @@ function statusBar() {
   if (st.running) parts.push(`<div class="status"><div class="spin"></div>${esc(st.text)}</div>`);
   const walls = [...new Set(st.loginWall || [])];
   if (walls.length) parts.push(`<div class="status warn">${walls.map((n) => (n === 'IG' ? 'Instagram' : 'Facebook')).join(' і ')} просить увійти, щоб показати всі публікації. <a data-act="login" data-net="${walls[0]}">Увійти в Chrome</a> і натисніть «Оновити зараз».</div>`);
+  let lastWarn = null;
+  if (!st.running) { const lg = api.log(); const k = lg.findIndex((e) => e.text.startsWith('Оновлення почалося')); lastWarn = lg.slice(0, k < 0 ? lg.length : k).reverse().find((e) => e.level !== 'info') || null; }
+  if (lastWarn) parts.push(`<div class="status warn">${esc(lastWarn.text)} <a data-act="gosettings">Відкрити журнал</a></div>`);
   if (st.error && !st.running) parts.push(`<div class="status warn">Під час оновлення сталася помилка: ${esc(st.error)}. Спробуйте «Оновити зараз».</div>`);
   return parts.join('');
 }
@@ -204,8 +207,28 @@ function settingsHTML() {
       <div class="note">Усі дані зберігаються у вашому браузері, а копія ще й у розширенні. Раз на місяць варто зберегти файл резервної копії, наприклад у Google Drive. З нього все можна відновити на іншому комп'ютері.</div>
       <div class="row"><button class="btn" data-act="backup">${ICON.dl}Зберегти резервну копію</button><button class="btn" data-act="restore">Відновити з файлу…</button><input type="file" id="restorefile" accept="application/json,.json" hidden></div>
     </div></section>
+  <section class="card" style="max-width:760px;margin-bottom:16px"><div class="cardhead"><h2>Журнал роботи</h2>
+      <div class="row"><button class="btn small" data-act="diag">Перевірити роботу</button><button class="btn small" data-act="copylog">Скопіювати журнал</button></div></div>
+    <div style="padding:8px 20px 14px;max-height:360px;overflow-y:auto;font-size:12px;line-height:1.55">${logHTML(60)}</div></section>
   <section class="card" style="max-width:760px"><div class="cardhead"><h2>Допомога</h2></div>
     <div style="padding:16px 20px" class="row"><button class="btn" data-act="wizard">Показати підказки першого запуску</button><span class="muted">Сайт ${esc(S.version)}</span></div></section>`;
+}
+
+const LOGC = { info: '#3B404B', warn: '#8A4B00', error: '#B42318' };
+function logHTML(n) {
+  const l = api.log().slice(0, n);
+  return l.length ? l.map((e) => `<div style="color:${LOGC[e.level] || '#3B404B'};padding:3px 0;border-bottom:1px solid #F1F2F5"><span class="muted">${dt(e.at)}</span> · ${esc(e.text)}</div>`).join('') : '<div class="muted" style="padding:8px 0">Поки що записів немає. Вони з’являться після першого оновлення.</div>';
+}
+function openDiag() {
+  const draw = (rows, done) => {
+    $('#modal').innerHTML = `<div class="dialog narrow" role="dialog" aria-label="Перевірка роботи"><div class="dhead"><h2>Перевірка роботи</h2><button class="x" data-act="close" aria-label="Закрити">${ICON.x}</button></div>
+      <div style="padding:18px 24px;display:flex;flex-direction:column;gap:8px">${rows.map((r) => `<div class="status ${r.ok ? '' : 'warn'}" style="margin:0">${r.ok ? '✓' : '✕'}&nbsp; ${esc(r.text)}</div>`).join('')}
+      ${done ? '' : '<div class="status" style="margin:0"><div class="spin"></div>Перевіряю… Chrome відкриє окреме вікно зі сторінками, нічого в ньому не натискайте.</div>'}</div>
+      <div class="dfoot"><span class="muted">Можна скопіювати журнал і надіслати його в чат</span><button class="btn" data-act="copylog">Скопіювати журнал</button></div></div>`;
+    $('#modal').hidden = false;
+  };
+  draw([], false);
+  api.diagnose((rows) => draw(rows, false)).then((rows) => { (Store.data.log = Store.data.log || []).push(...rows.map((r) => ({ at: new Date().toISOString(), level: r.ok ? 'info' : 'warn', text: 'Перевірка: ' + r.text }))); Store.save(); draw(rows, true); });
 }
 
 // ---------------- extension install guide ----------------
@@ -537,6 +560,9 @@ document.addEventListener('click', async (e) => {
   else if (a === 'delres') { if (confirm('Видалити ресурс? Якщо з ним уже є матеріали, він просто стане «на паузі».')) { S = await api.deleteResource(b.dataset.id); render(); } }
   else if (a === 'wizard') { UI.wiz = 0; renderWizard(); }
   else if (a === 'extguide') openExtGuide();
+  else if (a === 'diag') openDiag();
+  else if (a === 'gosettings') { UI.view = 'settings'; render(); }
+  else if (a === 'copylog') { navigator.clipboard.writeText(api.log().slice(0, 80).reverse().map((e) => `${e.at} [${e.level}] ${e.text}`).join('\n') + `\nСайт ${S.version}, розширення ${Ext.version() || 'немає'}`); toast('Журнал скопійовано: вставте його в чат'); }
   else if (a === 'reload') location.reload();
   else if (a === 'copyext') { navigator.clipboard.writeText('chrome://extensions'); toast('Скопійовано: вставте в адресний рядок нової вкладки'); }
   else if (a === 'backup') { api.exportBackup(); toast('Резервну копію збережено в «Завантаження»'); }
@@ -578,6 +604,7 @@ async function refreshLogin() {
   if (l.IG !== UI.login.IG || l.FB !== UI.login.FB) { UI.login = l; if (UI.wiz != null) renderWizard(); else if (UI.view === 'settings') render(); }
 }
 window.addEventListener('focus', refreshLogin);
+api.on('log', () => { if (UI.view === 'settings' && $('#modal').hidden) render(); });
 
 (async () => {
   const auto = new URLSearchParams(location.search).has('auto');

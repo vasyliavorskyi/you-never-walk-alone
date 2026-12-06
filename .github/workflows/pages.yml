@@ -27,6 +27,8 @@ jobs:
           mkdir -p build/ynwa-extension
           cp -r extension/. build/ynwa-extension/
           (cd build && zip -qr ../site/extension.zip ynwa-extension)
+      - name: Позначаємо версію файлів, щоб браузер не брав старі з кешу
+        run: sed -i "s/__BUILD__/${GITHUB_SHA::7}/g" site/index.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

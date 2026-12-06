@@ -1,6 +1,9 @@
 // How to read Instagram / Facebook pages. Lives on the site, so when Meta changes
 // its pages only this file needs a fix, and the extension stays as it is.
 const Pages = (() => {
+  // A minimized or hidden window does not render lazily loaded posts and videos, so the
+  // extension opens a normal window that does not take focus.
+  const read = (args) => Ext.read({ windowState: 'normal', ...args });
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const jitter = (a, b) => sleep(a + Math.random() * (b - a));
 
@@ -61,7 +64,7 @@ const Pages = (() => {
     let loginWall = false;
     for (const url of urls) {
       const fbPhotos = resource.net === 'FB' && !url.includes('reels');
-      const p = await Ext.read({ url, waitMs: 4000, hrefPattern: resource.net === 'IG' ? IG_HREF : fbPhotos ? FB_PHOTO_HREF : FB_HREF, maxScrolls, stopCodes });
+      const p = await read({ url, waitMs: 4000, hrefPattern: resource.net === 'IG' ? IG_HREF : fbPhotos ? FB_PHOTO_HREF : FB_HREF, maxScrolls, stopCodes });
       for (const [i, a] of p.anchors.entries()) {
         let m, code, kind;
         if (resource.net === 'IG') { m = a.href.match(/\/(reel|p)\/([A-Za-z0-9_-]+)/); if (!m) continue; code = m[2]; kind = m[1] === 'p' ? 'photo' : 'video'; }
@@ -81,7 +84,7 @@ const Pages = (() => {
   async function detail(resource, code, kind) {
     if (resource.net === 'IG') {
       const url = `https://www.instagram.com/${resource.handle}/${kind === 'photo' ? 'p' : 'reel'}/${code}/`;
-      const p = await Ext.read({ url, waitMs: 3000, videoWaitMs: kind === 'photo' ? 0 : 6000 });
+      const p = await read({ url, waitMs: 3000, videoWaitMs: kind === 'photo' ? 0 : 6000 });
       const desc = p.metas['description'] || p.metas['og:description'] || '';
       let likes = null, comments = null, caption = '';
       if (desc) {
@@ -99,7 +102,7 @@ const Pages = (() => {
     }
     if (kind === 'photo') {
       const url = `https://www.facebook.com/photo.php?fbid=${code}`;
-      const p = await Ext.read({ url, waitMs: 3500, textChars: 3000 });
+      const p = await read({ url, waitMs: 3500, textChars: 3000 });
       let likes = 0, any = false;
       for (const l of p.labels) {
         const mm = l.match(/:\s*([\d\s.,\u00a0]+(?:тис\.?|K|M|млн)?)\s*(людей|людини|людина|people|person)/i);
@@ -113,7 +116,7 @@ const Pages = (() => {
       return { url, kind: 'photo', duration: null, published: parseFbDate(p.text), likes: any ? likes : null, comments, shares, caption: fbCaption(p.text), image: null };
     }
     const url = `https://www.facebook.com/reel/${code}/`;
-    const p = await Ext.read({ url, waitMs: 3500, videoWaitMs: 7000 });
+    const p = await read({ url, waitMs: 3500, videoWaitMs: 7000 });
     const pick = (re) => { const l = p.labels.find((t) => re.test(t)); return l ? parseCount(l.replace(/^[^\d]*/, '')) : null; };
     await jitter(1500, 3500);
     return { url, kind: 'video', duration: p.durations[0] || null, published: null,
@@ -133,7 +136,7 @@ const Pages = (() => {
     if (host.endsWith('facebook.com') || host === 'fb.watch') {
       let m = u.pathname.match(/\/reel\/(\d+)/);
       if (m) return { net: 'FB', code: m[1], kind: 'video' };
-      const p = await Ext.read({ url: link, waitMs: 3000 });
+      const p = await read({ url: link, waitMs: 3000 });
       m = p.url.match(/\/reel\/(\d+)/) || p.url.match(/[?&]v=(\d+)/) || p.url.match(/\/videos\/(\d+)/);
       if (m) return { net: 'FB', code: m[1], kind: 'video' };
     }
@@ -149,7 +152,7 @@ const Pages = (() => {
     const host = u.hostname.replace(/^(www|m|web)\./, '');
     const net = host.endsWith('instagram.com') ? 'IG' : (host.endsWith('facebook.com') || host === 'fb.com' || host === 'fb.me') ? 'FB' : null;
     if (!net) return { error: 'Підтримуються лише посилання на Instagram або Facebook' };
-    const p = await Ext.read({ url: raw, waitMs: 3500 });
+    const p = await read({ url: raw, waitMs: 3500 });
     let final;
     try { final = new URL(p.url); } catch (e) { final = u; }
     const seg = final.pathname.split('/').filter(Boolean);

@@ -16,7 +16,7 @@ const api = (() => {
   return {
     async init() {
       await Store.load();
-      engine = new Engine(Store, (ch, payload) => { if (ch === 'status') emit('status', payload); if (ch === 'data') emit('data', state()); });
+      engine = new Engine(Store, (ch, payload) => { if (ch === 'status') emit('status', payload); if (ch === 'data') emit('data', state()); if (ch === 'log') emit('log'); });
       window.__engine = engine;
       // Older photo materials: add crop-aware hashes from the stored thumbnail.
       let changed = false;
@@ -57,6 +57,29 @@ const api = (() => {
     async exportReport(month) { const rep = Store.data.reports[month] || engine.buildReport(month); await exportReportXlsx(rep); return true; },
     exportBackup() { download(new Blob([JSON.stringify(Store.data)], { type: 'application/json' }), `You never walk alone backup ${new Date().toISOString().slice(0, 10)}.json`); },
     async importBackup(file) { const d = JSON.parse(await file.text()); if (!d || !Array.isArray(d.resources) || !Array.isArray(d.materials)) throw new Error('Це не файл резервної копії'); await Store.replace(d); return state(); },
+    log: () => (Store.data.log || []).slice().reverse(),
+    // Quick check: can the extension open one Instagram and one Facebook page and see posts?
+    async diagnose(onStep) {
+      const out = [];
+      const add = (ok, text) => { out.push({ ok, text }); onStep && onStep(out); };
+      if (!Ext.available()) { add(false, 'Розширення не знайдено на цій сторінці. Перевірте, що воно увімкнене, і оновіть сторінку.'); return out; }
+      add(true, `Розширення підключене, версія ${Ext.version()}.`);
+      try { const l = await Ext.call('loginStatus'); add(l.IG, l.IG ? 'Instagram: вхід виконано.' : 'Instagram: у Chrome не виконано вхід.'); add(l.FB, l.FB ? 'Facebook: вхід виконано.' : 'Facebook: у Chrome не виконано вхід.'); } catch (e) { add(false, 'Не вдалося перевірити вхід: ' + e.message); }
+      const pending = Store.data.materials.filter((m) => m.status === 'searching').map((m) => m.resourceId);
+      const pick = (net) => Store.data.resources.find((r) => r.net === net && !r.paused && pending.includes(r.id)) || Store.data.resources.find((r) => r.net === net && !r.paused);
+      for (const net of ['IG', 'FB']) {
+        const r = pick(net);
+        if (!r) continue;
+        try {
+          const t0 = Date.now();
+          const g = await Pages.grid(r, { maxScrolls: 1, photos: true, videos: true });
+          const nv = g.items.filter((x) => x.kind !== 'photo').length, np = g.items.length - nv;
+          add(g.items.length > 0 && !g.loginWall, `${r.net} · ${r.name}: видно ${nv} відео і ${np} фото за ${Math.round((Date.now() - t0) / 1000)} с${g.loginWall ? ' (сторінка просить увійти)' : ''}.`);
+        } catch (e) { add(false, `${r.net} · ${r.name}: помилка: ${e.message}`); }
+      }
+      try { await Ext.call('release'); } catch (e) {}
+      return out;
+    },
     on(ch, fn) { (handlers[ch] = handlers[ch] || []).push(fn); }
   };
 })();

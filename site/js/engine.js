@@ -15,6 +15,13 @@ class Engine {
   }
   get d() { return this.store.data; }
   res(id) { return this.d.resources.find((r) => r.id === id); }
+  log(text, level = 'info') {
+    const d = this.d;
+    d.log = d.log || [];
+    d.log.push({ at: new Date().toISOString(), level, text });
+    if (d.log.length > 300) d.log.splice(0, d.log.length - 300);
+    this.notify('log');
+  }
   setStatus(patch) { Object.assign(this.status, patch); this.notify('status', this.status); }
 
   postsOf(rid) { return (this.d.posts[rid] = this.d.posts[rid] || {}); }
@@ -50,6 +57,7 @@ class Engine {
     if (this.running) { this.again = { force: this.again?.force || force, forceRes: forceRes || this.again?.forceRes }; return; }
     this.running = true;
     this.setStatus({ running: true, text: 'Починаю оновлення…', error: null, loginWall: [] });
+    this.log(`Оновлення почалося${force ? ' (вручну)' : ''}. Розширення ${Ext.version()}.`);
     try {
       await this.resolveLinks();
       await this.search(force, forceRes);
@@ -58,9 +66,12 @@ class Engine {
       this.d.settings.lastRun = new Date().toISOString();
       await this.store.save();
       this.setStatus({ running: false, text: 'Оновлено', at: this.d.settings.lastRun });
+      const ms = this.d.materials;
+      this.log(`Оновлення завершено. Знайдено ${ms.filter((m) => m.status === 'found').length}, шукаємо ${ms.filter((m) => m.status === 'searching').length}, перевірити ${ms.filter((m) => m.status === 'check').length}.`);
     } catch (e) {
       await this.store.save();
       this.setStatus({ running: false, text: 'Помилка оновлення', error: String(e && e.message || e) });
+      this.log('Помилка: ' + String(e && e.message || e), 'error');
     } finally {
       try { await Ext.call('release'); } catch (e) {}
       this.running = false;
@@ -74,19 +85,22 @@ class Engine {
     for (const m of this.d.materials.filter((x) => x.link && !x.post)) {
       const r = this.res(m.resourceId);
       if (!r) continue;
+      try {
       this.setStatus({ text: `Відкриваю посилання: ${m.fileName}` });
       const info = await scraper.resolveLink(m.link);
-      if (!info || info.net !== r.net) { m.status = 'check'; m.note = 'Посилання не з цього ресурсу'; continue; }
+      if (!info || info.net !== r.net) { m.status = 'check'; m.note = 'Посилання не з цього ресурсу'; this.log(`${m.fileName}: посилання не розпізнано або воно з іншої мережі.`, 'warn'); continue; }
       if (info.net === 'IG' && info.handle && info.handle.toLowerCase() !== r.handle.toLowerCase()) {
         m.status = 'check'; m.note = `Посилання веде на @${info.handle}, а не на @${r.handle}`; continue;
       }
       const det = await scraper.detail(r, info.code, info.kind);
+      this.log(`${m.fileName}: за посиланням прочитано лайки ${det.likes ?? '—'}, коментарі ${det.comments ?? '—'}, тривалість ${det.duration ? det.duration.toFixed(2) + ' с' : '—'}.`);
       const post = this.savePost(r, info.code, { kind: info.kind }, det);
       this.attach(m, post, 'link');
       if (m.kind === 'video' && m.duration && post.duration && Math.abs(post.duration - m.duration) > 0.6) {
         m.status = 'check'; m.note = 'Тривалість відео за посиланням не збігається з файлом';
       }
       await this.store.save(); this.notify('data');
+      } catch (e) { this.log(`${r.net + " · " + r.name}: помилка: ${e && e.message || e}`, 'error'); }
     }
   }
 
@@ -126,12 +140,15 @@ class Engine {
     for (const rid of Object.keys(byRes)) {
       const r = this.res(rid);
       if (!r || r.paused) continue;
+      try {
       const scan = this.scanOf(rid);
       if (!force && rid !== forceRes && scan.lastSearch && Date.now() - new Date(scan.lastSearch) < 2 * 3600000) continue;
       this.setStatus({ text: `Шукаю публікації: ${r.net} · ${r.name}` });
       const wantPhotos = byRes[rid].some((m) => m.kind === 'photo');
       const wantVideos = byRes[rid].some((m) => m.kind !== 'photo');
       const g = await scraper.grid(r, { maxScrolls: 4, photos: wantPhotos, videos: wantVideos });
+      const nv = g.items.filter((x) => x.kind !== 'photo').length, np = g.items.length - nv;
+      this.log(`${r.net} · ${r.name}: на сторінці видно ${nv} відео і ${np} фото${g.loginWall ? ', але сторінка просить увійти' : ''}.`, g.items.length ? 'info' : 'warn');
       if (g.loginWall) { this.status.loginWall.push(r.net); continue; }
       const posts = this.postsOf(rid);
       const firstScan = !scan.baselineDone;
@@ -158,9 +175,23 @@ class Engine {
       scan.lastSearch = new Date().toISOString();
       await this.hashImages(r);
       this.match(r, byRes[rid]);
+      for (const m of byRes[rid]) {
+        if (m.status !== 'searching') { this.log(`${m.fileName}: знайдено публікацію ${m.post && m.post.url}`); continue; }
+        const ps = Object.values(posts);
+        if (m.kind === 'photo') {
+          const withHash = ps.filter((p) => p.kind === 'photo' && p.imgHash);
+          const bestD = Math.min(99, ...withHash.map((p) => Hash.best(m.hashes || [m.hash], p.imgHash)));
+          this.log(`${m.fileName}: серед ${withHash.length} фото збігу немає${withHash.length ? ` (найближче: відмінність ${bestD} з 64, потрібно ≤ 12)` : ''}.`, 'warn');
+        } else {
+          const ds = ps.filter((p) => p.kind === 'video' && p.duration).map((p) => p.duration);
+          const near = ds.length ? Math.min(...ds.map((d) => Math.abs(d - (m.duration || 0)))) : null;
+          this.log(`${m.fileName} (${(m.duration || 0).toFixed(2)} с): серед ${ds.length} відео з відомою тривалістю збігу немає${near != null ? ` (найближча різниця ${near.toFixed(2)} с)` : ''}.`, 'warn');
+        }
+      }
       const fresh = byRes[rid].filter((m) => m.status !== 'searching' && m.kind === 'photo' && m.post);
       if (fresh.length) await this.refreshList(fresh);
       await this.store.save(); this.notify('data');
+      } catch (e) { this.log(`${r.net + " · " + r.name}: помилка: ${e && e.message || e}`, 'error'); }
     }
   }
 
@@ -214,6 +245,7 @@ class Engine {
     for (const rid of Object.keys(byRes)) {
       const r = this.res(rid);
       if (!r) continue;
+      try {
       this.setStatus({ text: `Оновлюю статистику: ${r.net} · ${r.name}` });
       const vids = byRes[rid].filter((m) => m.kind !== 'photo');
       const codes = vids.map((m) => m.post.code);
@@ -232,6 +264,7 @@ class Engine {
       }
       this.scanOf(rid).lastStats = new Date().toISOString();
       await this.store.save(); this.notify('data');
+      } catch (e) { this.log(`${r.net + " · " + r.name}: помилка: ${e && e.message || e}`, 'error'); }
     }
   }
 
