@@ -1,0 +1,258 @@
+// Finding published posts, matching them to the person's files, refreshing stats,
+// and closing each month's report on the 1st. Runs in the browser.
+const DAY = 86400000;
+const monthKey = (d) => { const x = new Date(d); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}`; };
+const currentMonth = () => monthKey(Date.now());
+const scraper = Pages;
+const hamming = Hash.hamming;
+
+class Engine {
+  constructor(store, notify) {
+    this.store = store;
+    this.notify = notify || (() => {});
+    this.running = false;
+    this.status = { running: false, text: '', at: null, error: null, loginWall: [] };
+  }
+  get d() { return this.store.data; }
+  res(id) { return this.d.resources.find((r) => r.id === id); }
+  setStatus(patch) { Object.assign(this.status, patch); this.notify('status', this.status); }
+
+  postsOf(rid) { return (this.d.posts[rid] = this.d.posts[rid] || {}); }
+  scanOf(rid) { return (this.d.scans[rid] = this.d.scans[rid] || {}); }
+
+  materialMonth(m) { return monthKey(m.post && m.post.published ? m.post.published : m.addedAt); }
+
+  // ---------- adding ----------
+  async addMaterials(list) {
+    const now = new Date().toISOString();
+    const added = [];
+    for (const it of list) {
+      const m = {
+        id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+        resourceId: it.resourceId, type: it.type, kind: it.kind,
+        fileName: it.fileName, size: it.size,
+        duration: it.duration || null, width: it.width || null, height: it.height || null,
+        thumb: it.thumb || null,
+        hash: it.hash || null,
+        link: (it.link || '').trim() || null,
+        addedAt: now, status: 'searching', post: null, stats: null, history: []
+      };
+      this.d.materials.push(m);
+      added.push(m);
+    }
+    await this.store.save();
+    return added;
+  }
+
+  // ---------- one full pass ----------
+  async run({ force = false, forceRes = null } = {}) {
+    if (!Ext.available()) { this.setStatus({ running: false, text: 'Розширення не встановлене', error: null }); return; }
+    if (this.running) { this.again = { force: this.again?.force || force, forceRes: forceRes || this.again?.forceRes }; return; }
+    this.running = true;
+    this.setStatus({ running: true, text: 'Починаю оновлення…', error: null, loginWall: [] });
+    try {
+      await this.resolveLinks();
+      await this.search(force, forceRes);
+      await this.refreshStats(force);
+      await this.closeMonths();
+      this.d.settings.lastRun = new Date().toISOString();
+      await this.store.save();
+      this.setStatus({ running: false, text: 'Оновлено', at: this.d.settings.lastRun });
+    } catch (e) {
+      await this.store.save();
+      this.setStatus({ running: false, text: 'Помилка оновлення', error: String(e && e.message || e) });
+    } finally {
+      try { await Ext.call('release'); } catch (e) {}
+      this.running = false;
+      this.notify('data');
+      if (this.again) { const a = this.again; this.again = null; setTimeout(() => this.run(a), 500); }
+    }
+  }
+
+  // Materials with a pasted link: go straight to that post.
+  async resolveLinks() {
+    for (const m of this.d.materials.filter((x) => x.link && !x.post)) {
+      const r = this.res(m.resourceId);
+      if (!r) continue;
+      this.setStatus({ text: `Відкриваю посилання: ${m.fileName}` });
+      const info = await scraper.resolveLink(m.link);
+      if (!info || info.net !== r.net) { m.status = 'check'; m.note = 'Посилання не з цього ресурсу'; continue; }
+      if (info.net === 'IG' && info.handle && info.handle.toLowerCase() !== r.handle.toLowerCase()) {
+        m.status = 'check'; m.note = `Посилання веде на @${info.handle}, а не на @${r.handle}`; continue;
+      }
+      const det = await scraper.detail(r, info.code, info.kind);
+      const post = this.savePost(r, info.code, { kind: info.kind }, det);
+      this.attach(m, post, 'link');
+      if (m.kind === 'video' && m.duration && post.duration && Math.abs(post.duration - m.duration) > 0.6) {
+        m.status = 'check'; m.note = 'Тривалість відео за посиланням не збігається з файлом';
+      }
+      await this.store.save(); this.notify('data');
+    }
+  }
+
+  savePost(r, code, gridItem, det) {
+    const posts = this.postsOf(r.id);
+    const p = posts[code] || { code, firstSeen: new Date().toISOString() };
+    Object.assign(p, {
+      kind: det.kind || gridItem.kind, url: det.url, duration: det.duration ?? p.duration,
+      published: det.published || p.published || null, caption: det.caption || p.caption || '',
+      likes: det.likes ?? p.likes, comments: det.comments ?? p.comments, shares: det.shares ?? p.shares,
+      views: gridItem.views ?? p.views ?? null, detailAt: new Date().toISOString()
+    });
+    if (det.image && !p.imgHash) p.image = det.image;
+    posts[code] = p;
+    return p;
+  }
+
+  attach(m, post, by) {
+    m.post = { code: post.code, url: post.url, published: post.published || (post.baseline ? m.addedAt : post.firstSeen), caption: post.caption, matchedBy: by };
+    m.status = 'found';
+    m.note = null;
+    this.snapshot(m, post);
+  }
+
+  snapshot(m, post) {
+    const s = { views: post.views ?? null, likes: post.likes ?? null, comments: post.comments ?? null, shares: post.shares ?? null, at: new Date().toISOString() };
+    m.stats = s;
+    m.history.push(s);
+    if (m.history.length > 40) m.history.shift();
+  }
+
+  // Look through resources that still have unpublished materials.
+  async search(force, forceRes) {
+    const pending = this.d.materials.filter((m) => m.status === 'searching' && !m.link);
+    const byRes = {};
+    pending.forEach((m) => (byRes[m.resourceId] = byRes[m.resourceId] || []).push(m));
+    for (const rid of Object.keys(byRes)) {
+      const r = this.res(rid);
+      if (!r || r.paused) continue;
+      const scan = this.scanOf(rid);
+      if (!force && rid !== forceRes && scan.lastSearch && Date.now() - new Date(scan.lastSearch) < 2 * 3600000) continue;
+      this.setStatus({ text: `Шукаю публікації: ${r.net} · ${r.name}` });
+      const g = await scraper.grid(r, { maxScrolls: 4 });
+      if (g.loginWall) { this.status.loginWall.push(r.net); continue; }
+      const posts = this.postsOf(rid);
+      const firstScan = !scan.baselineDone;
+      const earliest = Math.min(...byRes[rid].map((m) => new Date(m.addedAt).getTime())) - 2 * DAY;
+      let opened = 0;
+      for (const it of g.items) { // newest first
+        const known = posts[it.code];
+        if (known && known.detailAt) { if (it.views != null) known.views = it.views; continue; }
+        if (opened >= 30) break;
+        const det = await scraper.detail(r, it.code, it.kind);
+        opened++;
+        const p = this.savePost(r, it.code, it, det);
+        if (firstScan) p.baseline = true;
+        if (p.published && new Date(p.published).getTime() < earliest) break; // older than anything we look for
+      }
+      scan.baselineDone = true;
+      scan.lastSearch = new Date().toISOString();
+      await this.hashImages(r);
+      this.match(r, byRes[rid]);
+      await this.store.save(); this.notify('data');
+    }
+  }
+
+  async hashImages(r) {
+    for (const p of Object.values(this.postsOf(r.id))) {
+      if (p.kind === 'photo' && p.image && !p.imgHash) {
+        try { p.imgHash = await scraper.imageHash(p.image); } catch (e) {}
+      }
+    }
+  }
+
+  match(r, mats) {
+    const posts = Object.values(this.postsOf(r.id));
+    const taken = new Set(this.d.materials.filter((m) => m.post && m.resourceId === r.id).map((m) => m.post.code));
+    const tol = r.net === 'IG' ? 0.15 : 0.35;
+    for (const m of mats.sort((a, b) => new Date(a.addedAt) - new Date(b.addedAt))) {
+      if (m.status !== 'searching') continue;
+      const after = new Date(m.addedAt).getTime() - 3 * DAY;
+      const okDate = (p) => !p.published || new Date(p.published).getTime() >= after;
+      let cands;
+      if (m.kind === 'video') {
+        cands = posts.filter((p) => p.kind === 'video' && p.duration && m.duration && Math.abs(p.duration - m.duration) <= tol && okDate(p) && !taken.has(p.code));
+        if (cands.length > 1 && m.hash) {
+          const byImg = cands.filter((p) => p.imgHash && hamming(p.imgHash, m.hash) <= 12);
+          if (byImg.length) cands = byImg;
+        }
+      } else {
+        cands = posts.filter((p) => p.kind === 'photo' && p.imgHash && hamming(p.imgHash, m.hash) <= 12 && okDate(p) && !taken.has(p.code));
+      }
+      if (!cands.length) continue;
+      cands.sort((a, b) => Math.abs((a.duration || 0) - (m.duration || 0)) - Math.abs((b.duration || 0) - (m.duration || 0)));
+      const best = cands[0];
+      this.attach(m, best, m.kind === 'video' ? 'duration' : 'image');
+      if (cands.length > 1) { m.status = 'check'; m.note = `Знайдено ${cands.length} схожі публікації, перевірте посилання`; }
+      taken.add(best.code);
+    }
+  }
+
+  // Refresh every N days from publication until the month's report is closed.
+  async refreshStats(force) {
+    const days = this.d.settings.refreshDays || 5;
+    const open = (m) => !this.d.reports[this.materialMonth(m)];
+    const due = this.d.materials.filter((m) => m.post && open(m) && (force || !m.stats || Date.now() - new Date(m.stats.at) >= days * DAY));
+    await this.refreshList(due);
+  }
+
+  async refreshList(list) {
+    const byRes = {};
+    list.forEach((m) => (byRes[m.resourceId] = byRes[m.resourceId] || []).push(m));
+    for (const rid of Object.keys(byRes)) {
+      const r = this.res(rid);
+      if (!r) continue;
+      this.setStatus({ text: `Оновлюю статистику: ${r.net} · ${r.name}` });
+      const codes = byRes[rid].map((m) => m.post.code);
+      const g = await scraper.grid(r, { maxScrolls: 25, stopCodes: codes });
+      const missing = codes.filter((c) => !g.items.some((x) => x.code === c));
+      if (g.loginWall || (missing.length && g.items.length <= 12)) this.status.loginWall.push(r.net);
+      const posts = this.postsOf(rid);
+      for (const m of byRes[rid]) {
+        const gi = g.items.find((x) => x.code === m.post.code) || { kind: m.kind };
+        const det = await scraper.detail(r, m.post.code, m.kind === 'photo' ? 'photo' : 'video');
+        const p = this.savePost(r, m.post.code, gi, det);
+        if (m.post && !m.post.published && p.published) m.post.published = p.published;
+        this.snapshot(m, p);
+      }
+      this.scanOf(rid).lastStats = new Date().toISOString();
+      await this.store.save(); this.notify('data');
+    }
+  }
+
+  // On/after the 1st: final refresh of last month's materials, then freeze the report.
+  async closeMonths() {
+    const cur = currentMonth();
+    const months = [...new Set(this.d.materials.map((m) => this.materialMonth(m)))].filter((k) => k < cur && !this.d.reports[k]);
+    for (const k of months.sort()) {
+      const mats = this.d.materials.filter((m) => this.materialMonth(m) === k && m.post);
+      this.setStatus({ text: `Закриваю звіт за ${k}` });
+      await this.refreshList(mats);
+      this.d.reports[k] = this.buildReport(k, true);
+      await this.store.save(); this.notify('data');
+    }
+  }
+
+  buildReport(k, closing = false) {
+    const mats = this.d.materials.filter((m) => this.materialMonth(m) === k);
+    const rows = mats.map((m) => {
+      const r = this.res(m.resourceId) || {};
+      return {
+        id: m.id, fileName: m.fileName, type: m.type, kind: m.kind, resource: `${r.net} · ${r.name}`, handle: r.handle,
+        url: m.post ? m.post.url : null, published: m.post ? m.post.published : null, caption: m.post ? m.post.caption : '',
+        status: m.status, views: m.stats ? m.stats.views : null, likes: m.stats ? m.stats.likes : null,
+        comments: m.stats ? m.stats.comments : null, shares: m.stats ? m.stats.shares : null
+      };
+    });
+    const sum = (f) => rows.reduce((a, r) => a + (r[f] || 0), 0);
+    const types = ['Монтаж', 'Кадр самостійний', 'Кадр спільний', 'AI'].map((t) => {
+      const rs = rows.filter((r) => r.type === t);
+      return { type: t, count: rs.length, views: rs.reduce((a, r) => a + (r.views || 0), 0) };
+    });
+    return {
+      month: k, closedAt: closing ? new Date().toISOString() : null, rows, types,
+      totals: { count: rows.length, found: rows.filter((r) => r.url).length, views: sum('views'), likes: sum('likes'), comments: sum('comments'), shares: sum('shares'), hot: rows.filter((r) => (r.views || 0) >= 100000).length }
+    };
+  }
+}
+

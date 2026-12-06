@@ -1,0 +1,172 @@
+// You never walk alone · helper extension.
+// It opens Instagram / Facebook pages in a background window, the way a person would,
+// and hands back what is visible on them. All decisions live on the site.
+
+const ALLOWED = ['https://vasyliavorskyi.github.io', 'http://localhost', 'http://127.0.0.1'];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const originOf = (u) => { try { return new URL(u).origin; } catch (e) { return ''; } };
+const allowed = (u) => { const o = originOf(u); return ALLOWED.some((a) => o === a || o.startsWith(a + ':')); };
+
+// ---------- the page reader (runs inside the opened page) ----------
+async function extractPage(opts) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const re = opts.hrefPattern ? new RegExp(opts.hrefPattern) : null;
+  const anchors = new Map();
+  const collect = () => {
+    if (!re) return;
+    document.querySelectorAll('a[href]').forEach((a) => {
+      const href = a.getAttribute('href') || '';
+      if (!re.test(href)) return;
+      const text = (a.innerText || '').trim().slice(0, 80);
+      const img = a.querySelector('img');
+      const ex = anchors.get(href);
+      if (!ex) anchors.set(href, { href, text, img: img ? (img.currentSrc || img.src) : null, order: anchors.size });
+      else if (text && !ex.text) ex.text = text;
+    });
+  };
+  collect();
+  const stop = opts.stopCodes || [];
+  for (let i = 0; i < (opts.maxScrolls || 0); i++) {
+    if (stop.length && stop.every((c) => [...anchors.keys()].some((h) => h.includes(c)))) break;
+    const before = document.body.scrollHeight;
+    window.scrollTo(0, before);
+    await sleep(1600 + Math.random() * 900);
+    collect();
+    if (document.body.scrollHeight === before) {
+      await sleep(1500); collect();
+      if (document.body.scrollHeight === before) break;
+    }
+  }
+  let durations = [];
+  const until = Date.now() + (opts.videoWaitMs || 0);
+  do {
+    durations = [...document.querySelectorAll('video')].map((v) => v.duration).filter((d) => isFinite(d) && d > 0);
+    if (durations.length || !opts.videoWaitMs) break;
+    await sleep(400);
+  } while (Date.now() < until);
+  const metas = {};
+  document.querySelectorAll('meta[name], meta[property]').forEach((m) => { metas[m.getAttribute('property') || m.getAttribute('name')] = m.content; });
+  return {
+    url: location.href,
+    title: document.title,
+    metas,
+    anchors: [...anchors.values()],
+    times: [...document.querySelectorAll('time[datetime]')].map((t) => t.getAttribute('datetime')),
+    durations,
+    hasVideo: !!document.querySelector('video'),
+    labels: [...document.querySelectorAll('[aria-label]')].map((e) => e.getAttribute('aria-label') || '').filter((t) => /\d/.test(t)).slice(0, 80),
+    text: (document.body ? document.body.innerText : '').slice(0, opts.textChars || 4000),
+    loginForm: !!document.querySelector('input[name="username"], input[name="email"][type="text"], input#email')
+  };
+}
+
+// ---------- worker window ----------
+// A minimized window with one tab; if a window can't be used, a background tab instead.
+async function currentWorkerTab() {
+  const { worker } = await chrome.storage.session.get('worker');
+  if (!worker) return null;
+  try {
+    if (worker.windowId != null) { const [t] = await chrome.tabs.query({ windowId: worker.windowId }); if (t) return t.id; }
+    if (worker.tabId != null) { await chrome.tabs.get(worker.tabId); return worker.tabId; }
+  } catch (e) {}
+  return null;
+}
+async function workerTab(url, state) {
+  const existing = await currentWorkerTab();
+  if (existing) { await chrome.tabs.update(existing, { url }); return existing; }
+  try {
+    const win = await chrome.windows.create({ url, state: state === 'normal' ? 'normal' : 'minimized', focused: false });
+    await sleep(200);
+    const [t] = await chrome.tabs.query({ windowId: win.id });
+    if (t) { await chrome.storage.session.set({ worker: { windowId: win.id } }); return t.id; }
+  } catch (e) {}
+  const tab = await chrome.tabs.create({ url, active: false });
+  await chrome.storage.session.set({ worker: { tabId: tab.id } });
+  return tab.id;
+}
+function waitComplete(tabId, timeout = 25000) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => { if (!done) { done = true; chrome.tabs.onUpdated.removeListener(l); resolve(); } };
+    const l = (id, info) => { if (id === tabId && info.status === 'complete') finish(); };
+    chrome.tabs.onUpdated.addListener(l);
+    setTimeout(finish, timeout);
+  });
+}
+let queue = Promise.resolve();
+function read(args) {
+  const job = queue.then(async () => {
+    let tabId = await workerTab(args.url, args.windowState);
+    await sleep(300);
+    try { await chrome.tabs.update(tabId, { muted: true }); } catch (e) {}
+    await waitComplete(tabId);
+    await sleep(args.waitMs ?? 3500);
+    tabId = (await currentWorkerTab()) || tabId; // the tab can be swapped while loading
+    const [res] = await chrome.scripting.executeScript({ target: { tabId }, func: extractPage, args: [args] });
+    return res.result;
+  });
+  queue = job.catch(() => {});
+  return job;
+}
+async function releaseWorker() {
+  const { worker } = await chrome.storage.session.get('worker');
+  if (!worker) return;
+  try { if (worker.windowId != null) await chrome.windows.remove(worker.windowId); else await chrome.tabs.remove(worker.tabId); } catch (e) {}
+  await chrome.storage.session.remove('worker');
+}
+
+// ---------- other commands ----------
+async function loginStatus() {
+  const [ig, fb] = await Promise.all([
+    chrome.cookies.get({ url: 'https://www.instagram.com', name: 'sessionid' }),
+    chrome.cookies.get({ url: 'https://www.facebook.com', name: 'c_user' })
+  ]);
+  return { IG: !!ig, FB: !!fb };
+}
+async function fetchImage(url) {
+  const res = await fetch(url, { credentials: 'omit' });
+  const buf = new Uint8Array(await res.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+  return `data:${res.headers.get('content-type') || 'image/jpeg'};base64,${btoa(bin)}`;
+}
+
+async function handle(msg, sender) {
+  const a = msg.args || {};
+  switch (msg.cmd) {
+    case 'ping': return { version: chrome.runtime.getManifest().version };
+    case 'read': return read(a);
+    case 'release': return releaseWorker();
+    case 'loginStatus': return loginStatus();
+    case 'openLogin': await chrome.tabs.create({ url: a.net === 'IG' ? 'https://www.instagram.com/accounts/login/' : 'https://www.facebook.com/login/' }); return true;
+    case 'fetchImage': return fetchImage(a.url);
+    case 'register': await chrome.storage.local.set({ siteUrl: a.url.split('?')[0].split('#')[0] }); return true;
+    case 'backup': await chrome.storage.local.set({ backup: a.data, backupAt: new Date().toISOString() }); return true;
+    case 'restore': return (await chrome.storage.local.get(['backup', 'backupAt']));
+    case 'closeMe': if (sender.tab) { await releaseWorker(); const w = await chrome.windows.get(sender.tab.windowId, { populate: true }); if (w.tabs.length <= 1) await chrome.windows.remove(w.id); else await chrome.tabs.remove(sender.tab.id); } return true;
+    default: throw new Error('Невідома команда: ' + msg.cmd);
+  }
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, send) => {
+  if (!sender.tab || !allowed(sender.url || sender.tab.url)) { send({ error: 'Запит не з сайту You never walk alone' }); return false; }
+  handle(msg, sender).then((data) => send({ data })).catch((e) => send({ error: String(e && e.message || e) }));
+  return true;
+});
+
+// ---------- background updates when the site is closed ----------
+function schedule() { chrome.alarms.create('tick', { periodInMinutes: 120, delayInMinutes: 3 }); }
+chrome.runtime.onInstalled.addListener(schedule);
+chrome.runtime.onStartup.addListener(schedule);
+chrome.alarms.onAlarm.addListener(async (al) => {
+  if (al.name !== 'tick') return;
+  const { siteUrl } = await chrome.storage.local.get('siteUrl');
+  if (!siteUrl) return;
+  const tabs = await chrome.tabs.query({});
+  if (tabs.some((t) => t.url && t.url.startsWith(siteUrl))) return; // the site is open and runs itself
+  await chrome.windows.create({ url: siteUrl + '?auto=1', state: 'minimized', focused: false });
+});
+chrome.action.onClicked.addListener(async () => {
+  const { siteUrl } = await chrome.storage.local.get('siteUrl');
+  chrome.tabs.create({ url: siteUrl || 'https://vasyliavorskyi.github.io/you-never-walk-alone/' });
+});
