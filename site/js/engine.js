@@ -33,7 +33,7 @@ class Engine {
         fileName: it.fileName, size: it.size,
         duration: it.duration || null, width: it.width || null, height: it.height || null,
         thumb: it.thumb || null,
-        hash: it.hash || null,
+        hash: it.hash || null, hashes: it.hashes || null,
         link: (it.link || '').trim() || null,
         addedAt: now, status: 'searching', post: null, stats: null, history: []
       };
@@ -129,13 +129,22 @@ class Engine {
       const scan = this.scanOf(rid);
       if (!force && rid !== forceRes && scan.lastSearch && Date.now() - new Date(scan.lastSearch) < 2 * 3600000) continue;
       this.setStatus({ text: `Шукаю публікації: ${r.net} · ${r.name}` });
-      const g = await scraper.grid(r, { maxScrolls: 4 });
+      const wantPhotos = byRes[rid].some((m) => m.kind === 'photo');
+      const wantVideos = byRes[rid].some((m) => m.kind !== 'photo');
+      const g = await scraper.grid(r, { maxScrolls: 4, photos: wantPhotos, videos: wantVideos });
       if (g.loginWall) { this.status.loginWall.push(r.net); continue; }
       const posts = this.postsOf(rid);
       const firstScan = !scan.baselineDone;
       const earliest = Math.min(...byRes[rid].map((m) => new Date(m.addedAt).getTime())) - 2 * DAY;
-      let opened = 0;
-      for (const it of g.items) { // newest first
+      let opened = 0, photos = 0;
+      // Photos: compare thumbnails right away; full stats are read once a photo is matched.
+      for (const it of g.items.filter((x) => x.kind === 'photo')) {
+        if (++photos > 40) break;
+        const p = posts[it.code] || this.savePost(r, it.code, it, { kind: 'photo', url: r.net === 'IG' ? `https://www.instagram.com/${r.handle}/p/${it.code}/` : `https://www.facebook.com/photo.php?fbid=${it.code}`, image: it.img });
+        if (firstScan && !p.detailAt) p.baseline = true;
+        if (!p.imgHash && it.img) { try { p.imgHash = await scraper.imageHash(it.img); } catch (e) {} }
+      }
+      for (const it of g.items.filter((x) => x.kind !== 'photo')) { // newest first
         const known = posts[it.code];
         if (known && known.detailAt) { if (it.views != null) known.views = it.views; continue; }
         if (opened >= 30) break;
@@ -149,6 +158,8 @@ class Engine {
       scan.lastSearch = new Date().toISOString();
       await this.hashImages(r);
       this.match(r, byRes[rid]);
+      const fresh = byRes[rid].filter((m) => m.status !== 'searching' && m.kind === 'photo' && m.post);
+      if (fresh.length) await this.refreshList(fresh);
       await this.store.save(); this.notify('data');
     }
   }
@@ -173,14 +184,15 @@ class Engine {
       if (m.kind === 'video') {
         cands = posts.filter((p) => p.kind === 'video' && p.duration && m.duration && Math.abs(p.duration - m.duration) <= tol && okDate(p) && !taken.has(p.code));
         if (cands.length > 1 && m.hash) {
-          const byImg = cands.filter((p) => p.imgHash && hamming(p.imgHash, m.hash) <= 12);
+          const byImg = cands.filter((p) => p.imgHash && Hash.best(m.hashes || [m.hash], p.imgHash) <= 12);
           if (byImg.length) cands = byImg;
         }
       } else {
-        cands = posts.filter((p) => p.kind === 'photo' && p.imgHash && hamming(p.imgHash, m.hash) <= 12 && okDate(p) && !taken.has(p.code));
+        cands = posts.filter((p) => p.kind === 'photo' && p.imgHash && Hash.best(m.hashes || [m.hash], p.imgHash) <= 12 && okDate(p) && !taken.has(p.code));
+        cands.sort((a, b) => Hash.best(m.hashes || [m.hash], a.imgHash) - Hash.best(m.hashes || [m.hash], b.imgHash));
       }
       if (!cands.length) continue;
-      cands.sort((a, b) => Math.abs((a.duration || 0) - (m.duration || 0)) - Math.abs((b.duration || 0) - (m.duration || 0)));
+      if (m.kind === 'video') cands.sort((a, b) => Math.abs((a.duration || 0) - (m.duration || 0)) - Math.abs((b.duration || 0) - (m.duration || 0)));
       const best = cands[0];
       this.attach(m, best, m.kind === 'video' ? 'duration' : 'image');
       if (cands.length > 1) { m.status = 'check'; m.note = `Знайдено ${cands.length} схожі публікації, перевірте посилання`; }
@@ -203,8 +215,10 @@ class Engine {
       const r = this.res(rid);
       if (!r) continue;
       this.setStatus({ text: `Оновлюю статистику: ${r.net} · ${r.name}` });
-      const codes = byRes[rid].map((m) => m.post.code);
-      const g = await scraper.grid(r, { maxScrolls: 25, stopCodes: codes });
+      const vids = byRes[rid].filter((m) => m.kind !== 'photo');
+      const codes = vids.map((m) => m.post.code);
+      // Views exist only for videos, and only in the grid; photos need just their own page.
+      const g = codes.length ? await scraper.grid(r, { maxScrolls: 25, stopCodes: codes }) : { items: [], loginWall: false };
       const missing = codes.filter((c) => !g.items.some((x) => x.code === c));
       if (g.loginWall || (missing.length && g.items.length <= 12)) this.status.loginWall.push(r.net);
       const posts = this.postsOf(rid);
@@ -212,7 +226,8 @@ class Engine {
         const gi = g.items.find((x) => x.code === m.post.code) || { kind: m.kind };
         const det = await scraper.detail(r, m.post.code, m.kind === 'photo' ? 'photo' : 'video');
         const p = this.savePost(r, m.post.code, gi, det);
-        if (m.post && !m.post.published && p.published) m.post.published = p.published;
+        if (m.post && p.published) m.post.published = p.published;
+        if (m.post && p.caption && !m.post.caption) m.post.caption = p.caption;
         this.snapshot(m, p);
       }
       this.scanOf(rid).lastStats = new Date().toISOString();

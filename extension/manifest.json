@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "You never walk alone · помічник",
   "short_name": "YNWA",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Читає публічні сторінки Instagram і Facebook для сайту «You never walk alone» і збирає статистику ваших публікацій.",
   "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
   "action": { "default_title": "You never walk alone", "default_icon": { "16": "icons/icon16.png", "32": "icons/icon32.png" } },

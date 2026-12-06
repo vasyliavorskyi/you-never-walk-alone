@@ -21,6 +21,24 @@ const Pages = (() => {
     return digits ? parseInt(digits, 10) : null;
   }
 
+  const UA_MONTHS = ['січня', 'лютого', 'березня', 'квітня', 'травня', 'червня', 'липня', 'серпня', 'вересня', 'жовтня', 'листопада', 'грудня'];
+  const EN_MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+  // "субота, 5 грудня 2026 р. о 17:30" or "Saturday, December 5, 2026 at 5:30 PM"
+  function parseFbDate(text) {
+    let m = text.match(/(\d{1,2})\s+(січня|лютого|березня|квітня|травня|червня|липня|серпня|вересня|жовтня|листопада|грудня)\s+(\d{4})[^\d]{0,8}(\d{1,2}):(\d{2})/i);
+    if (m) return new Date(+m[3], UA_MONTHS.indexOf(m[2].toLowerCase()), +m[1], +m[4], +m[5]).toISOString();
+    m = text.match(/(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),\s+(\d{4})\s+at\s+(\d{1,2}):(\d{2})\s*(AM|PM)?/i);
+    if (m) { let h = +m[4] % 12; if ((m[6] || '').toUpperCase() === 'PM') h += 12; return new Date(+m[3], EN_MONTHS.indexOf(m[1].toLowerCase()), +m[2], h, +m[5]).toISOString(); }
+    return null;
+  }
+  function fbCaption(text) {
+    const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+    const i = lines.findIndex((l) => /\d{4}\s*р\.\s*о\s*\d|\d{4}\s+at\s+\d/i.test(l));
+    if (i < 0) return '';
+    const cap = lines.slice(i + 1).find((l) => l.length > 3 && !/^(·|\d+ (год|хв|дн)|\d+[hmd])$/i.test(l) && !/^\d[\d\s.,]*$/.test(l));
+    return (cap || '').slice(0, 200);
+  }
+
   const IG_HREF = '/(reel|p)/[A-Za-z0-9_-]+';
   const FB_HREF = '/reel/\\d+';
 
@@ -28,19 +46,25 @@ const Pages = (() => {
     return handle.startsWith('profile.php') ? `https://www.facebook.com/${handle}&sk=reels_tab` : `https://www.facebook.com/${handle}/reels/`;
   }
 
-  async function grid(resource, { maxScrolls = 6, stopCodes = [] } = {}) {
+  const FB_PHOTO_HREF = 'photo(\\.php)?/?\\?fbid=\\d+';
+  function fbPhotosUrl(handle) {
+    return handle.startsWith('profile.php') ? `https://www.facebook.com/${handle}&sk=photos` : `https://www.facebook.com/${handle}/photos`;
+  }
+
+  async function grid(resource, { maxScrolls = 6, stopCodes = [], photos = false, videos = true } = {}) {
     const urls = resource.net === 'IG'
       ? [`https://www.instagram.com/${resource.handle}/reels/`, `https://www.instagram.com/${resource.handle}/`]
-      : [fbGridUrl(resource.handle)];
+      : [videos ? fbGridUrl(resource.handle) : null, photos ? fbPhotosUrl(resource.handle) : null].filter(Boolean);
     const out = [];
     let loginWall = false;
     for (const url of urls) {
-      const p = await Ext.read({ url, waitMs: 4000, hrefPattern: resource.net === 'IG' ? IG_HREF : FB_HREF, maxScrolls, stopCodes });
-      for (const a of p.anchors) {
-        const m = resource.net === 'IG' ? a.href.match(/\/(reel|p)\/([A-Za-z0-9_-]+)/) : a.href.match(/\/reel\/(\d+)/);
-        if (!m) continue;
-        const code = resource.net === 'IG' ? m[2] : m[1];
-        const kind = resource.net === 'IG' && m[1] === 'p' ? 'photo' : 'video';
+      const fbPhotos = resource.net === 'FB' && url.includes('photos');
+      const p = await Ext.read({ url, waitMs: 4000, hrefPattern: resource.net === 'IG' ? IG_HREF : fbPhotos ? FB_PHOTO_HREF : FB_HREF, maxScrolls, stopCodes });
+      for (const [i, a] of p.anchors.entries()) {
+        let m, code, kind;
+        if (resource.net === 'IG') { m = a.href.match(/\/(reel|p)\/([A-Za-z0-9_-]+)/); if (!m) continue; code = m[2]; kind = m[1] === 'p' ? 'photo' : 'video'; }
+        else if (fbPhotos) { m = a.href.match(/fbid=(\d+)/); if (!m || !a.img || (i === 0 && /set=a\./.test(a.href))) continue; code = m[1]; kind = 'photo'; } // the first album photo is the cover
+        else { m = a.href.match(/\/reel\/(\d+)/); if (!m) continue; code = m[1]; kind = 'video'; }
         const ex = out.find((o) => o.code === code);
         if (!ex) out.push({ code, kind, viewsText: a.text, img: a.img });
         else if (!ex.viewsText && a.text) ex.viewsText = a.text;
@@ -70,6 +94,21 @@ const Pages = (() => {
       await jitter(1500, 3500);
       return { url, kind: p.hasVideo ? 'video' : kind, duration: p.durations[0] || null, published: times.length ? times[times.length - 1] : null,
         likes, comments, shares: null, caption: caption.slice(0, 200), image: p.metas['og:image'] || null };
+    }
+    if (kind === 'photo') {
+      const url = `https://www.facebook.com/photo.php?fbid=${code}`;
+      const p = await Ext.read({ url, waitMs: 3500, textChars: 3000 });
+      let likes = 0, any = false;
+      for (const l of p.labels) {
+        const mm = l.match(/:\s*([\d\s.,\u00a0]+(?:тис\.?|K|M|млн)?)\s*(людей|людини|людина|people|person)/i);
+        if (mm) { likes += parseCount(mm[1]) || 0; any = true; }
+      }
+      const shareL = p.labels.find((t) => /поширен|share/i.test(t));
+      const shares = shareL ? parseCount((shareL.match(/(\d[\d\s.,]*\s*(?:тис\.?|K)?)\s*(поширен|share)/i) || [])[1]) : null;
+      const cm = p.text.match(/(\d[\d\s.,]*\s*(?:тис\.?|K)?)\s*(коментар|comments?)/i);
+      const comments = cm ? parseCount(cm[1]) : /немає коментарів|no comments/i.test(p.text) ? 0 : null;
+      await jitter(1500, 3500);
+      return { url, kind: 'photo', duration: null, published: parseFbDate(p.text), likes: any ? likes : null, comments, shares, caption: fbCaption(p.text), image: null };
     }
     const url = `https://www.facebook.com/reel/${code}/`;
     const p = await Ext.read({ url, waitMs: 3500, videoWaitMs: 7000 });
@@ -133,16 +172,19 @@ const Pages = (() => {
     return Hash.fromUrl(dataUrl);
   }
 
-  return { parseCount, grid, detail, resolveLink, inspectPage, imageHash };
+  return { parseCount, parseFbDate, grid, detail, resolveLink, inspectPage, imageHash };
 })();
 
 // 64-bit difference hash of an image, using a canvas.
 const Hash = (() => {
-  function fromImage(img) {
+  function fromImage(img, ratio) {
     const c = document.createElement('canvas');
     c.width = 9; c.height = 8;
     const g = c.getContext('2d', { willReadFrequently: true });
-    g.drawImage(img, 0, 0, 9, 8);
+    const W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
+    let sx = 0, sy = 0, sw = W, sh = H;
+    if (ratio) { if (W / H > ratio) { sw = H * ratio; sx = (W - sw) / 2; } else { sh = W / ratio; sy = (H - sh) / 2; } }
+    g.drawImage(img, sx, sy, sw, sh, 0, 0, 9, 8);
     const d = g.getImageData(0, 0, 9, 8).data;
     const v = [];
     for (let i = 0; i < 72; i++) v.push(0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]);
@@ -157,11 +199,20 @@ const Hash = (() => {
     im.onerror = () => res(null);
     im.src = url;
   });
+  // Hashes of the whole picture and of the centre crops social networks use for thumbnails.
+  const variants = (url) => new Promise((res) => {
+    if (!url) return res([]);
+    const im = new Image();
+    im.onload = () => { try { res([null, 1, 4 / 5, 3 / 4, 9 / 16].map((r) => fromImage(im, r))); } catch (e) { res([]); } };
+    im.onerror = () => res([]);
+    im.src = url;
+  });
+  const best = (hashes, h) => Math.min(99, ...(hashes || []).map((x) => hamming(x, h)));
   function hamming(a, b) {
     if (!a || !b) return 99;
     let x = BigInt('0x' + a) ^ BigInt('0x' + b), n = 0;
     while (x) { n += Number(x & 1n); x >>= 1n; }
     return n;
   }
-  return { fromUrl, hamming };
+  return { fromUrl, variants, best, hamming };
 })();

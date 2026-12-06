@@ -18,6 +18,10 @@ const api = (() => {
       await Store.load();
       engine = new Engine(Store, (ch, payload) => { if (ch === 'status') emit('status', payload); if (ch === 'data') emit('data', state()); });
       window.__engine = engine;
+      // Older photo materials: add crop-aware hashes from the stored thumbnail.
+      let changed = false;
+      for (const m of Store.data.materials) if (m.kind === 'photo' && !m.hashes && m.thumb) { m.hashes = await Hash.variants(m.thumb); changed = true; }
+      if (changed) await Store.save();
       return engine;
     },
     engine: () => engine,

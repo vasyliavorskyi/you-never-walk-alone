@@ -21,7 +21,7 @@ const ICON = {
 };
 
 // Bump when the extension folder changes, so the site asks to update it.
-const EXT_LATEST = '1.0.0';
+const EXT_LATEST = '1.0.1';
 const verLess = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; };
 let S = null;
 const UI = { view: 'home', f: 'all', t: 'all', r: 'all', rep: null, add: null, wiz: null, login: { IG: false, FB: false } };
@@ -512,7 +512,7 @@ document.addEventListener('click', async (e) => {
     const A = UI.add, f = A.file;
     if (!f || !f.ready) return;
     b.disabled = true;
-    const r = await api.addMaterials([{ resourceId: A.res, type: TYPES[A.type], kind: f.kind, fileName: f.fileName, hash: await Hash.fromUrl(f.thumb), size: f.size, duration: f.duration, width: f.width, height: f.height, thumb: f.thumb, link: f.link }]);
+    const r = await api.addMaterials([{ resourceId: A.res, type: TYPES[A.type], kind: f.kind, fileName: f.fileName, hash: await Hash.fromUrl(f.thumb), hashes: await Hash.variants(f.kind === 'photo' ? f.url : f.thumb), size: f.size, duration: f.duration, width: f.width, height: f.height, thumb: f.thumb, link: f.link }]);
     S = r.state; A.done = r.ids[0]; S.status.running = true;
     UI.view = 'home'; render(); renderAdd();
   }

@@ -71,35 +71,42 @@ async function currentWorkerTab() {
   } catch (e) {}
   return null;
 }
-async function workerTab(url, state) {
+async function workerTab(url, state, watch) {
   const existing = await currentWorkerTab();
-  if (existing) { await chrome.tabs.update(existing, { url }); return existing; }
+  if (existing) { watch.setTab(existing); await chrome.tabs.update(existing, { url }); return existing; }
   try {
     const win = await chrome.windows.create({ url, state: state === 'normal' ? 'normal' : 'minimized', focused: false });
     await sleep(200);
     const [t] = await chrome.tabs.query({ windowId: win.id });
-    if (t) { await chrome.storage.session.set({ worker: { windowId: win.id } }); return t.id; }
+    if (t) { watch.setTab(t.id, true); await chrome.storage.session.set({ worker: { windowId: win.id } }); return t.id; }
   } catch (e) {}
   const tab = await chrome.tabs.create({ url, active: false });
+  watch.setTab(tab.id, true);
   await chrome.storage.session.set({ worker: { tabId: tab.id } });
   return tab.id;
 }
-function waitComplete(tabId, timeout = 25000) {
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = () => { if (!done) { done = true; chrome.tabs.onUpdated.removeListener(l); resolve(); } };
-    const l = (id, info) => { if (id === tabId && info.status === 'complete') finish(); };
-    chrome.tabs.onUpdated.addListener(l);
-    setTimeout(finish, timeout);
-  });
+
+// Resolves when the worker tab finishes loading.
+function loadWatcher(timeout = 25000) {
+  let target = null, done = false, resolve;
+  const promise = new Promise((r) => (resolve = r));
+  const finish = () => { if (!done) { done = true; chrome.tabs.onUpdated.removeListener(l); resolve(); } };
+  const l = (id, info) => { if (id === target && info.status === 'complete') finish(); };
+  chrome.tabs.onUpdated.addListener(l);
+  setTimeout(finish, timeout);
+  return {
+    promise,
+    // For a freshly created tab the load may already be over: check once.
+    setTab: async (id, fresh) => { target = id; if (fresh) { try { const t = await chrome.tabs.get(id); if (t.status === 'complete') finish(); } catch (e) {} } }
+  };
 }
 let queue = Promise.resolve();
 function read(args) {
   const job = queue.then(async () => {
-    let tabId = await workerTab(args.url, args.windowState);
-    await sleep(300);
+    const watch = loadWatcher();
+    let tabId = await workerTab(args.url, args.windowState, watch);
     try { await chrome.tabs.update(tabId, { muted: true }); } catch (e) {}
-    await waitComplete(tabId);
+    await watch.promise;
     await sleep(args.waitMs ?? 3500);
     tabId = (await currentWorkerTab()) || tabId; // the tab can be swapped while loading
     const [res] = await chrome.scripting.executeScript({ target: { tabId }, func: extractPage, args: [args] });
