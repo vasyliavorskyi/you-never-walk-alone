@@ -50,15 +50,17 @@ const Pages = (() => {
   function fbPhotosUrl(handle) {
     return handle.startsWith('profile.php') ? `https://www.facebook.com/${handle}&sk=photos` : `https://www.facebook.com/${handle}/photos`;
   }
+  // The page itself: photo posts in the feed link straight to each photo.
+  function fbFeedUrl(handle) { return `https://www.facebook.com/${handle}`; }
 
   async function grid(resource, { maxScrolls = 6, stopCodes = [], photos = false, videos = true } = {}) {
     const urls = resource.net === 'IG'
       ? [`https://www.instagram.com/${resource.handle}/reels/`, `https://www.instagram.com/${resource.handle}/`]
-      : [videos ? fbGridUrl(resource.handle) : null, photos ? fbPhotosUrl(resource.handle) : null].filter(Boolean);
+      : [videos ? fbGridUrl(resource.handle) : null, photos ? fbFeedUrl(resource.handle) : null, photos ? fbPhotosUrl(resource.handle) : null].filter(Boolean);
     const out = [];
     let loginWall = false;
     for (const url of urls) {
-      const fbPhotos = resource.net === 'FB' && url.includes('photos');
+      const fbPhotos = resource.net === 'FB' && !url.includes('reels');
       const p = await Ext.read({ url, waitMs: 4000, hrefPattern: resource.net === 'IG' ? IG_HREF : fbPhotos ? FB_PHOTO_HREF : FB_HREF, maxScrolls, stopCodes });
       for (const [i, a] of p.anchors.entries()) {
         let m, code, kind;
