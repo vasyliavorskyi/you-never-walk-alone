@@ -40,7 +40,7 @@ class Engine {
         fileName: it.fileName, size: it.size,
         duration: it.duration || null, width: it.width || null, height: it.height || null,
         thumb: it.thumb || null,
-        hash: it.hash || null, hashes: it.hashes || null,
+        hash: it.hash || null, hashes: it.hashes || null, hashV: it.hashes ? Hash.VERSION : null,
         link: (it.link || '').trim() || null,
         addedAt: now, status: 'searching', post: null, stats: null, history: []
       };
@@ -117,6 +117,23 @@ class Engine {
     if (det.image && !p.imgHash) p.image = det.image;
     posts[code] = p;
     return p;
+  }
+
+  // Posts seen on the material's page, most similar first, for picking by hand.
+  candidates(m) {
+    const taken = new Set(this.d.materials.filter((x) => x.post && x.id !== m.id && x.resourceId === m.resourceId).map((x) => x.post.code));
+    const list = Object.values(this.postsOf(m.resourceId)).filter((p) => !taken.has(p.code) && (m.kind === 'photo' ? p.kind === 'photo' : p.kind !== 'photo'));
+    const score = (p) => (m.kind === 'photo' ? Hash.best(m.hashes || [m.hash], p.imgHash) : p.duration && m.duration ? Math.abs(p.duration - m.duration) * 10 : 50);
+    return list.map((p) => ({ code: p.code, url: p.url, image: p.image || null, duration: p.duration || null, published: p.published || p.firstSeen, caption: p.caption || '', score: score(p) }))
+      .sort((a, b) => a.score - b.score).slice(0, 30);
+  }
+  async pickPost(m, code) {
+    const post = this.postsOf(m.resourceId)[code];
+    if (!post) return;
+    this.attach(m, post, 'manual');
+    this.log(`${m.fileName}: публікацію вибрано вручну: ${post.url}`);
+    await this.store.save();
+    await this.refreshList([m]);
   }
 
   attach(m, post, by) {
@@ -220,8 +237,9 @@ class Engine {
           if (byImg.length) cands = byImg;
         }
       } else {
-        cands = posts.filter((p) => p.kind === 'photo' && p.imgHash && Hash.best(m.hashes || [m.hash], p.imgHash) <= 12 && okDate(p) && !taken.has(p.code));
-        cands.sort((a, b) => Hash.best(m.hashes || [m.hash], a.imgHash) - Hash.best(m.hashes || [m.hash], b.imgHash));
+        const scored = posts.filter((p) => p.kind === 'photo' && p.imgHash && okDate(p) && !taken.has(p.code)).map((p) => ({ p, d: Hash.best(m.hashes || [m.hash], p.imgHash) }));
+        const hit = Hash.pick(scored);
+        cands = hit ? [hit.p] : [];
       }
       if (!cands.length) continue;
       if (m.kind === 'video') cands.sort((a, b) => Math.abs((a.duration || 0) - (m.duration || 0)) - Math.abs((b.duration || 0) - (m.duration || 0)));

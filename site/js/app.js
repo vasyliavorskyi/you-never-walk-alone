@@ -129,7 +129,7 @@ function rowHTML(r) {
     <td style="white-space:nowrap">${dt(r.published)}</td>
     <td class="num" style="font-weight:600">${hot ? '<span class="hot">100K+</span>' : ''}${fmt(r.views)}</td>
     <td class="num">${fmt(r.likes)}</td><td class="num">${fmt(r.comments)}</td><td class="num">${fmt(r.shares)}</td>
-    <td><span class="st ${r.status}" title="${esc(m.note || '')}">${STATUS[r.status] || r.status}</span>${m.note ? `<div class="muted" style="max-width:200px;margin-top:4px">${esc(m.note)}</div>` : ''}</td>
+    <td><span class="st ${r.status}" title="${esc(m.note || '')}">${STATUS[r.status] || r.status}</span>${r.status !== 'found' ? `<div style="margin-top:4px"><a data-act="edit" data-id="${m.id}" style="font-size:12px">Обрати вручну</a></div>` : ''}${m.note ? `<div class="muted" style="max-width:200px;margin-top:4px">${esc(m.note)}</div>` : ''}</td>
     <td style="white-space:nowrap"><button class="iconbtn" title="Змінити" aria-label="Змінити" data-act="edit" data-id="${m.id}">${ICON.edit}</button></td>
   </tr>`;
 }
@@ -391,16 +391,29 @@ function readMeta(f) {
 function closeModal() { $('#modal').hidden = true; $('#modal').innerHTML = ''; UI.wiz = null; UI.nr = null; if (UI.add) UI.add.done = null; }
 
 // ---------------- edit material ----------------
+function candHTML(m) {
+  if (m.status === 'found') return '';
+  const list = api.candidates(m.id);
+  const label = (c) => (m.kind === 'photo' ? (c.score <= 12 ? 'дуже схоже' : c.score <= 20 ? 'схоже' : '') : c.duration && m.duration && Math.abs(c.duration - m.duration) < 0.5 ? 'та сама тривалість' : '');
+  return `<div class="field"><span class="step">Обрати публікацію вручну</span>
+    ${list.length ? `<div class="muted" style="font-weight:400">Останні ${m.kind === 'photo' ? 'фото' : 'відео'} сторінки «${esc(resOf(m.resourceId).name)}», найсхожіші першими. Клацніть свою публікацію.</div>
+    <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;max-height:340px;overflow-y:auto;padding:2px">${list.map((c) => `<button class="res" style="flex-direction:column;align-items:stretch;padding:6px;border:2px solid #E3E6EC" data-act="pickpost" data-id="${m.id}" data-code="${esc(c.code)}">
+      ${c.image ? `<span style="display:block;height:120px;border-radius:8px;background:#EEF0F3 url('${esc(c.image)}') center/cover"></span>` : `<span style="display:flex;height:60px;border-radius:8px;background:#EEF0F3;align-items:center;justify-content:center;font-weight:600">${c.duration ? c.duration.toFixed(1) + ' с' : 'відео'}</span>`}
+      <span class="muted" style="margin-top:4px">${dt(c.published)}</span>${label(c) ? `<span class="self" style="align-self:flex-start">${label(c)}</span>` : ''}
+      ${c.caption ? `<span style="font-size:12px;text-align:left;max-height:32px;overflow:hidden">${esc(c.caption)}</span>` : ''}</button>`).join('')}</div>`
+    : '<div class="note" style="font-weight:400">Програма ще не переглядала цю сторінку. Натисніть «Оновити зараз» на головній, зачекайте хвилину і відкрийте це вікно знову.</div>'}</div>`;
+}
 function openEdit(id) {
   const m = matOf(id);
   const r = resOf(m.resourceId);
-  $('#modal').innerHTML = `<div class="dialog narrow" role="dialog" aria-label="Змінити матеріал">
+  $('#modal').innerHTML = `<div class="dialog ${m.status === 'found' ? 'narrow' : ''}" role="dialog" aria-label="Змінити матеріал" style="${m.status === 'found' ? '' : 'width:min(760px,100%)'}">
     <div class="dhead"><h2>${esc(m.fileName)}</h2><button class="x" data-act="close" aria-label="Закрити">${ICON.x}</button></div>
-    <div style="padding:20px 24px;display:flex;flex-direction:column;gap:14px">
+    <div style="padding:20px 24px;display:flex;flex-direction:column;gap:14px;overflow-y:auto">
       <label class="field">Ресурс<select id="e-res">${S.resources.map((x) => `<option value="${x.id}" ${x.id === r.id ? 'selected' : ''}>${x.net} · ${esc(x.name)} (${esc(x.handle)})</option>`).join('')}</select></label>
       <label class="field">Тип контенту<select id="e-type">${TYPES.map((t) => `<option ${m.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       <label class="field">Посилання на публікацію<input id="e-link" value="${esc(m.link || (m.post && m.post.url) || '')}" placeholder="https://…"></label>
       <div class="note">Якщо програма знайшла не ту публікацію, вставте правильне посилання. Зміна ресурсу або посилання запускає пошук заново.</div>
+      ${candHTML(m)}
     </div>
     <div class="dfoot"><button class="btn" data-act="del" data-id="${m.id}" style="color:#B42318">${ICON.trash}Видалити</button>
       <div class="row"><button class="btn" data-act="close">Скасувати</button><button class="btn primary" data-act="esave" data-id="${m.id}">Зберегти</button></div></div></div>`;
@@ -564,6 +577,7 @@ document.addEventListener('click', async (e) => {
   else if (a === 'wizard') { UI.wiz = 0; renderWizard(); }
   else if (a === 'extguide') openExtGuide();
   else if (a === 'diag') openDiag();
+  else if (a === 'pickpost') { closeModal(); toast('Публікацію вибрано, збираю статистику…'); S = await api.pickPost(b.dataset.id, b.dataset.code); render(); }
   else if (a === 'gosettings') { UI.view = 'settings'; render(); }
   else if (a === 'copylog') { navigator.clipboard.writeText(api.log().slice(0, 80).reverse().map((e) => `${e.at} [${e.level}] ${e.text}`).join('\n') + `\nСайт ${S.version}, розширення ${Ext.version() || 'немає'}`); toast('Журнал скопійовано: вставте його в чат'); }
   else if (a === 'reload') location.reload();

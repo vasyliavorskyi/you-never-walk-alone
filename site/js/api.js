@@ -20,7 +20,7 @@ const api = (() => {
       window.__engine = engine;
       // Older photo materials: add crop-aware hashes from the stored thumbnail.
       let changed = false;
-      for (const m of Store.data.materials) if (m.kind === 'photo' && !m.hashes && m.thumb) { m.hashes = await Hash.variants(m.thumb); changed = true; }
+      for (const m of Store.data.materials) if (m.kind === 'photo' && m.hashV !== Hash.VERSION && m.thumb) { m.hashes = await Hash.variants(m.thumb); m.hashV = Hash.VERSION; if (m.status === 'searching') { const s = Store.data.scans[m.resourceId]; if (s) s.lastSearch = null; } changed = true; }
       if (changed) await Store.save();
       return engine;
     },
@@ -57,6 +57,8 @@ const api = (() => {
     async exportReport(month) { const rep = Store.data.reports[month] || engine.buildReport(month); await exportReportXlsx(rep); return true; },
     exportBackup() { download(new Blob([JSON.stringify(Store.data)], { type: 'application/json' }), `You never walk alone backup ${new Date().toISOString().slice(0, 10)}.json`); },
     async importBackup(file) { const d = JSON.parse(await file.text()); if (!d || !Array.isArray(d.resources) || !Array.isArray(d.materials)) throw new Error('Це не файл резервної копії'); await Store.replace(d); return state(); },
+    candidates(id) { const m = Store.data.materials.find((x) => x.id === id); return m ? engine.candidates(m) : []; },
+    async pickPost(id, code) { const m = Store.data.materials.find((x) => x.id === id); if (m) await engine.pickPost(m, code); return state(); },
     log: () => (Store.data.log || []).slice().reverse(),
     // Quick check: can the extension open one Instagram and one Facebook page and see posts?
     async diagnose(onStep) {

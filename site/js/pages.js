@@ -77,16 +77,17 @@ const Pages = (() => {
   async function grid(resource, { maxScrolls = 6, stopCodes = [], photos = false, videos = true } = {}) {
     const urls = resource.net === 'IG'
       ? [`https://www.instagram.com/${resource.handle}/reels/`, `https://www.instagram.com/${resource.handle}/`]
-      : [videos ? fbGridUrl(resource.handle) : null, photos ? fbFeedUrl(resource.handle) : null, photos ? fbPhotosUrl(resource.handle) : null].filter(Boolean);
+      : [videos ? fbGridUrl(resource.handle) : null, fbFeedUrl(resource.handle), photos ? fbPhotosUrl(resource.handle) : null].filter(Boolean);
     const out = [];
     let loginWall = false;
     for (const url of urls) {
       const fbPhotos = resource.net === 'FB' && !url.includes('reels');
-      const p = await read({ url, waitMs: 4000, hrefPattern: resource.net === 'IG' ? IG_HREF : fbPhotos ? FB_PHOTO_HREF : FB_HREF, maxScrolls, stopCodes });
+      const p = await read({ url, waitMs: 4000, hrefPattern: resource.net === 'IG' ? IG_HREF : fbPhotos ? `(${FB_PHOTO_HREF}|/reel/\\d+|/videos/\\d+)` : FB_HREF, maxScrolls, stopCodes });
       for (const [i, a] of p.anchors.entries()) {
         let m, code, kind;
         if (resource.net === 'IG') { m = a.href.match(/\/(reel|p)\/([A-Za-z0-9_-]+)/); if (!m) continue; code = m[2]; kind = m[1] === 'p' ? 'photo' : 'video'; }
-        else if (fbPhotos) { m = a.href.match(/fbid=(\d+)/); if (!m || !a.img || (i === 0 && /set=a\./.test(a.href))) continue; code = m[1]; kind = 'photo'; } // the first album photo is the cover
+        else if (fbPhotos && /\/(reel|videos)\/\d+/.test(a.href)) { if (!videos) continue; m = a.href.match(/\/(?:reel|videos)\/(\d+)/); code = m[1]; kind = 'video'; } // video posts in the feed
+        else if (fbPhotos) { if (!photos) continue; m = a.href.match(/fbid=(\d+)/); if (!m || !a.img || (i === 0 && /set=a\./.test(a.href))) continue; code = m[1]; kind = 'photo'; } // the first album photo is the cover
         else { m = a.href.match(/\/reel\/(\d+)/); if (!m) continue; code = m[1]; kind = 'video'; }
         const ex = out.find((o) => o.code === code);
         if (!ex) out.push({ code, kind, viewsText: a.text, img: a.img });
@@ -203,13 +204,11 @@ const Pages = (() => {
 
 // 64-bit difference hash of an image, using a canvas.
 const Hash = (() => {
-  function fromImage(img, ratio) {
+  // 64-bit difference hash of a rectangle of an image.
+  function rectHash(img, sx, sy, sw, sh) {
     const c = document.createElement('canvas');
     c.width = 9; c.height = 8;
     const g = c.getContext('2d', { willReadFrequently: true });
-    const W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
-    let sx = 0, sy = 0, sw = W, sh = H;
-    if (ratio) { if (W / H > ratio) { sw = H * ratio; sx = (W - sw) / 2; } else { sh = W / ratio; sy = (H - sh) / 2; } }
     g.drawImage(img, sx, sy, sw, sh, 0, 0, 9, 8);
     const d = g.getImageData(0, 0, 9, 8).data;
     const v = [];
@@ -218,21 +217,57 @@ const Hash = (() => {
     for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) bits += v[y * 9 + x] > v[y * 9 + x + 1] ? '1' : '0';
     return BigInt('0b' + bits).toString(16).padStart(16, '0');
   }
-  const fromUrl = (url) => new Promise((res) => {
+  const size = (img) => [img.naturalWidth || img.width, img.naturalHeight || img.height];
+  function fromImage(img) { const [W, H] = size(img); return rectHash(img, 0, 0, W, H); }
+
+  // Finds the picture inside a screenshot: cuts off plain borders and margins around it.
+  function contentBox(img) {
+    const [W, H] = size(img);
+    const k = Math.min(1, 240 / Math.max(W, H));
+    const w = Math.max(8, Math.round(W * k)), h = Math.max(8, Math.round(H * k));
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(img, 0, 0, w, h);
+    const d = g.getImageData(0, 0, w, h).data;
+    const L = (x, y) => { const i = (y * w + x) * 4; return 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]; };
+    const flat = (vals) => { const m = vals.reduce((a, b) => a + b, 0) / vals.length; return Math.sqrt(vals.reduce((a, b) => a + (b - m) * (b - m), 0) / vals.length) < 6; };
+    const row = (y) => Array.from({ length: w }, (_, x) => L(x, y));
+    const col = (x) => Array.from({ length: h }, (_, y) => L(x, y));
+    let t = 0, b = h - 1, l = 0, r = w - 1;
+    while (t < h * 0.35 && flat(row(t))) t++;
+    while (b > h * 0.65 && flat(row(b))) b--;
+    while (l < w * 0.35 && flat(col(l))) l++;
+    while (r > w * 0.65 && flat(col(r))) r--;
+    return { x: l / k, y: t / k, w: (r - l + 1) / k, h: (b - t + 1) / k };
+  }
+
+  // Many hashes of one picture: trimmed and not, the centre crops social networks use for
+  // thumbnails, and slightly zoomed versions (screenshots are rarely framed exactly).
+  function manyHashes(img) {
+    const [W, H] = size(img);
+    const boxes = [{ x: 0, y: 0, w: W, h: H }];
+    const cb = contentBox(img);
+    if (cb.w < W * 0.98 || cb.h < H * 0.98) boxes.push(cb);
+    const out = [];
+    for (const box of boxes) {
+      for (const ratio of [null, 1, 4 / 5, 3 / 4, 9 / 16]) {
+        let { x, y, w, h } = box;
+        if (ratio) { if (w / h > ratio) { const nw = h * ratio; x += (w - nw) / 2; w = nw; } else { const nh = w / ratio; y += (h - nh) / 2; h = nh; } }
+        for (const z of [1, 0.94, 0.88]) out.push(rectHash(img, x + (w * (1 - z)) / 2, y + (h * (1 - z)) / 2, w * z, h * z));
+      }
+    }
+    return [...new Set(out)];
+  }
+  const load = (url) => new Promise((res) => {
     if (!url) return res(null);
     const im = new Image();
-    im.onload = () => { try { res(fromImage(im)); } catch (e) { res(null); } };
+    im.crossOrigin = /^https?:/.test(url) && !url.startsWith(location.origin) ? 'anonymous' : null;
+    im.onload = () => res(im);
     im.onerror = () => res(null);
     im.src = url;
   });
-  // Hashes of the whole picture and of the centre crops social networks use for thumbnails.
-  const variants = (url) => new Promise((res) => {
-    if (!url) return res([]);
-    const im = new Image();
-    im.onload = () => { try { res([null, 1, 4 / 5, 3 / 4, 9 / 16].map((r) => fromImage(im, r))); } catch (e) { res([]); } };
-    im.onerror = () => res([]);
-    im.src = url;
-  });
+  const fromUrl = async (url) => { const im = await load(url); try { return im ? fromImage(im) : null; } catch (e) { return null; } };
+  const variants = async (url) => { const im = await load(url); try { return im ? manyHashes(im) : []; } catch (e) { return []; } };
   const best = (hashes, h) => Math.min(99, ...(hashes || []).map((x) => hamming(x, h)));
   function hamming(a, b) {
     if (!a || !b) return 99;
@@ -240,5 +275,15 @@ const Hash = (() => {
     while (x) { n += Number(x & 1n); x >>= 1n; }
     return n;
   }
-  return { fromUrl, variants, best, hamming };
+  // A picture counts as found when it is very close, or clearly closer than every other one.
+  function pick(scored) {
+    const s = scored.slice().sort((a, b) => a.d - b.d);
+    if (!s.length) return null;
+    const [b1, b2] = s;
+    if (b1.d <= 12) return b1;
+    // A little further, but only when there are enough pictures to compare and it stands far apart from all of them.
+    if (b1.d <= 16 && s.length >= 6 && b2.d - b1.d >= 12) return b1;
+    return null;
+  }
+  return { fromUrl, variants, best, hamming, pick, VERSION: 2 };
 })();
