@@ -53,21 +53,42 @@ function renderSidebox() {
     : `<b>Наступне оновлення</b>${next ? (next <= Date.now() ? 'найближчим часом' : dt(next)) : 'після першої публікації'}<br>Останнє: ${last ? dt(last) : 'ще не було'}<br>Розширення: ${Ext.version() ? esc(Ext.version()) + (verLess(Ext.version(), EXT_LATEST) ? ' (є нова ' + EXT_LATEST + ')' : ' ✓') : 'не встановлене'}`;
 }
 
-function statusBar() {
+// ---------------- search panel (everything about searching, on the home page) ----------------
+function searchPanelHTML() {
   const st = S.status;
-  const parts = [];
-  if (Ext.outdated()) parts.push(`<div class="status warn"><b>Потрібно оновити розширення до версії ${EXT_LATEST}.</b>&nbsp;Без неї програма не вміє гортати сторінки до старших постів, тому збір вимкнено, доки ви не оновите розширення. <a data-act="extguide">Як оновити (1 хвилина)</a></div>`);
-  else if (Ext.available() && verLess(Ext.version(), EXT_LATEST)) parts.push(`<div class="status warn"><b>Є нова версія розширення (${EXT_LATEST}).</b>&nbsp;<a data-act="extguide">Як оновити (1 хвилина)</a></div>`);
-  if (!Ext.available()) parts.push(`<div class="status warn"><b>Розширення не встановлене.</b>&nbsp;Без нього сайт не може збирати статистику. <a data-act="extguide">Як встановити (2 хвилини)</a></div>`);
-  if (st.running) parts.push(`<div class="status"><div class="spin"></div>${esc(st.text)}</div>`);
-  const walls = [...new Set(st.loginWall || [])];
-  if (walls.length) parts.push(`<div class="status warn">${walls.map((n) => (n === 'IG' ? 'Instagram' : 'Facebook')).join(' і ')} просить увійти, щоб показати всі публікації. <a data-act="login" data-net="${walls[0]}">Увійти в Chrome</a> і натисніть «Оновити зараз».</div>`);
-  let lastWarn = null;
-  if (!st.running) { const lg = api.log(); const k = lg.findIndex((e) => e.text.startsWith('Оновлення почалося')); lastWarn = lg.slice(0, k < 0 ? lg.length : k).reverse().find((e) => e.level !== 'info') || null; }
-  if (lastWarn) parts.push(`<div class="status warn">${esc(lastWarn.text)} <a data-act="gosettings">Відкрити журнал</a></div>`);
-  if (st.needVisible && !st.running) parts.push(`<div class="status warn">Facebook або Instagram не довантажують старші пости, поки вкладка у фоні. <a data-act="deeper">Шукати глибше</a>: відкриється окреме вікно на кілька хвилин, нічого в ньому не натискайте.</div>`);
-  if (st.error && !st.running) parts.push(`<div class="status warn">Під час оновлення сталася помилка: ${esc(st.error)}. Спробуйте «Оновити зараз».</div>`);
-  return parts.join('');
+  const pending = S.materials.filter((m) => m.status !== 'found');
+  const pendNets = new Set(pending.map((m) => resOf(m.resourceId).net));
+  const issues = [];
+  if (!Ext.available()) issues.push(['Розширення для Chrome не встановлене: без нього пошук не працює.', '<button class="btn small primary" data-act="extguide">Встановити (2 хв)</button>']);
+  else if (Ext.outdated()) issues.push([`Потрібне розширення ${EXT_LATEST}, а встановлено ${esc(Ext.version())}. Стара версія не вміє гортати до старших постів.`, '<button class="btn small primary" data-act="extguide">Оновити (1 хв)</button>']);
+  else if (verLess(Ext.version(), EXT_LATEST)) issues.push([`Є нова версія розширення ${EXT_LATEST}.`, '<button class="btn small" data-act="extguide">Оновити</button>']);
+  if (Ext.available()) for (const n of ['IG', 'FB']) if (pendNets.has(n) && !UI.login[n]) issues.push([`${n === 'IG' ? 'Instagram' : 'Facebook'}: у Chrome не виконано вхід, тому частина публікацій прихована.`, `<button class="btn small" data-act="login" data-net="${n}">Увійти</button>`]);
+  for (const n of [...new Set(st.loginWall || [])]) if (UI.login[n]) issues.push([`${n === 'IG' ? 'Instagram' : 'Facebook'} просить увійти ще раз.`, `<button class="btn small" data-act="login" data-net="${n}">Увійти</button>`]);
+  if (st.needVisible && !st.running) issues.push(['У фоновій вкладці сторінка не довантажує старші пости.', '<button class="btn small primary" data-act="deeper">Шукати глибше</button>']);
+  if (st.error && !st.running) issues.push([`Помилка під час пошуку: ${esc(st.error)}`, '<button class="btn small" data-act="refresh">Спробувати ще</button>']);
+  if (!pending.length && !st.running && !issues.length) return '';
+
+  const lg = api.log();
+  const k = lg.findIndex((e) => e.text.startsWith('Оновлення почалося'));
+  const events = lg.slice(0, k < 0 ? 6 : k + 1).filter((e) => !e.text.startsWith('Оновлення почалося')).slice(0, 6);
+  const head = st.running
+    ? `<span class="st searching" style="display:inline-flex;gap:6px;align-items:center"><span class="spin" style="width:10px;height:10px"></span>Йде пошук</span>`
+    : `<span class="muted">${S.settings.lastRun ? 'Остання перевірка: ' + dt(S.settings.lastRun) : 'Ще не запускався'}</span>`;
+  return `<section class="card" style="margin-bottom:20px">
+    <div class="cardhead"><div class="row" style="gap:12px"><h2>Пошук публікацій</h2>${head}</div>
+      <button class="btn small" data-act="refresh" ${st.running || !Ext.available() || Ext.outdated() ? 'disabled' : ''}>${ICON.refresh}Шукати зараз</button></div>
+    <div style="padding:14px 20px;display:flex;flex-direction:column;gap:10px">
+      ${issues.map(([t, b]) => `<div class="status warn" style="margin:0;justify-content:space-between"><span>${t}</span>${b}</div>`).join('')}
+      ${st.running ? `<div class="status" style="margin:0"><div class="spin"></div><span>${esc(st.text || 'Готуюсь…')}</span></div>` : ''}
+      ${pending.map((m) => { const r = resOf(m.resourceId); return `<div class="frow" style="align-items:center">
+        <div class="thumb ${m.kind === 'photo' ? 'photo' : ''}" style="background-image:url('${m.thumb || ''}')"></div>
+        <div class="grow"><b>${esc(m.fileName)}</b> <span class="muted">· ${esc(r.net + ' · ' + r.name)} · ${m.kind === 'photo' ? 'фото' : 'відео'}</span>
+          <div style="font-size:13px;margin-top:3px;color:${m.status === 'check' ? '#8A4B00' : '#3B404B'}">${m.status === 'check' ? esc(m.note || 'Знайдено, але варто перевірити.') : st.running ? 'Шукаю…' : m.searchNote ? esc(m.searchNote.text) : 'Ще не шукали.'}</div></div>
+        <button class="btn small ${m.status === 'check' ? '' : 'primary'}" data-act="edit" data-id="${m.id}">${m.status === 'check' ? 'Перевірити' : 'Обрати вручну'}</button></div>`; }).join('')}
+      ${events.length ? `<details ${st.running ? 'open' : ''}><summary class="muted" style="cursor:pointer">Що робила програма під час ${st.running ? 'цього' : 'останнього'} пошуку</summary>
+        <div style="margin-top:6px;font-size:12px;line-height:1.6">${events.map((e) => `<div style="color:${LOGC[e.level] || '#3B404B'}"><span class="muted">${dt(e.at)}</span> · ${esc(e.text)}</div>`).join('')}</div></details>` : ''}
+      ${!pending.length && !st.running ? '<div class="ok">Усі матеріали знайдено ✓</div>' : ''}
+    </div></section>`;
 }
 
 function homeHTML() {
@@ -91,7 +112,7 @@ function homeHTML() {
       <button class="btn primary big" data-act="add">${ICON.plus}Додати матеріал</button>
     </div>
   </div>
-  ${statusBar()}
+  ${searchPanelHTML()}
   <div class="kpis">
     ${kpi('Матеріалів за місяць', fmt(t.count), `${t.found} знайдено · ${t.count - t.found} шукаємо`)}
     ${kpi('Перегляди', fmt(t.views), 'по всіх ресурсах')}
@@ -651,7 +672,7 @@ async function checkSiteUpdate() {
 }
 window.addEventListener('focus', checkSiteUpdate);
 setInterval(checkSiteUpdate, 10 * 60000);
-api.on('log', () => { if (UI.view === 'settings' && $('#modal').hidden) render(); });
+api.on('log', () => { if ((UI.view === 'settings' && $('#modal').hidden) || UI.view === 'home') render(); });
 
 (async () => {
   const auto = new URLSearchParams(location.search).has('auto');

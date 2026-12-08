@@ -220,17 +220,19 @@ class Engine {
         scanInfo.baselineDone = true;
         scanInfo.lastSearch = new Date().toISOString();
         for (const m of mats) {
-          if (m.status !== 'searching') { this.log(`${m.fileName}: знайдено публікацію ${m.post && m.post.url}`); continue; }
+          if (m.status !== 'searching') { m.searchNote = null; this.log(`${m.fileName}: знайдено публікацію ${m.post && m.post.url}`); continue; }
           if (deep && !res.stuck) m.deepDone = true;
           const ps = Object.values(posts);
           if (m.kind === 'photo') {
             const withHash = ps.filter((p) => p.kind === 'photo' && p.imgHash);
             const bestD = Math.min(99, ...withHash.map((p) => Hash.best(m.hashes || [m.hash], p.imgHash)));
-            this.log(`${m.fileName}: серед ${withHash.length} фото збігу немає${withHash.length ? ` (найближче: відмінність ${bestD} з 64, потрібно ≤ 12)` : ''}. Можна «Обрати вручну».`, 'warn');
+            m.searchNote = { at: new Date().toISOString(), text: withHash.length ? `Переглянуто ${withHash.length} фото на сторінці, схожого немає (найближче: відмінність ${bestD} з 64, потрібно ≤ 12).` : 'На сторінці не видно жодного фото.' };
+            this.log(`${m.fileName}: ${m.searchNote.text}`, 'warn');
           } else {
             const ds = ps.filter((p) => p.kind === 'video' && p.duration).map((p) => p.duration);
             const near = ds.length ? Math.min(...ds.map((d) => Math.abs(d - (m.duration || 0)))) : null;
-            this.log(`${m.fileName} (${(m.duration || 0).toFixed(2)} с): серед ${ds.length} відео збігу немає${near != null ? ` (найближча різниця ${near.toFixed(2)} с)` : ''}. Можна «Обрати вручну».`, 'warn');
+            m.searchNote = { at: new Date().toISOString(), text: ds.length ? `Переглянуто ${ds.length} відео на сторінці, схожого немає${near != null ? ` (найближча тривалість відрізняється на ${near.toFixed(2)} с)` : ''}.` : 'На сторінці не видно жодного відео.' };
+            this.log(`${m.fileName}: ${m.searchNote.text}`, 'warn');
           }
         }
         const fresh = mats.filter((m) => m.status !== 'searching' && m.post);
