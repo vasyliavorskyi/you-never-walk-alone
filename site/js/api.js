@@ -50,7 +50,7 @@ const api = (() => {
     },
     async inspectResource(link) { try { return await Pages.inspectPage(link); } catch (e) { return { error: e.message === 'Розширення не встановлене' ? 'Спершу встановіть розширення' : 'Не вдалося відкрити сторінку. Перевірте посилання.' }; } },
     async settings(patch) { Object.assign(Store.data.settings, patch); await Store.save(); return state(); },
-    refresh() { engine.run({ force: true }); return true; },
+    refresh(opts = {}) { engine.run({ force: true, ...opts }); return true; },
     login(net) { return Ext.call('openLogin', { net }).catch(() => window.open(net === 'IG' ? 'https://www.instagram.com/accounts/login/' : 'https://www.facebook.com/login/', '_blank')); },
     async loginStatus() { try { return await Ext.call('loginStatus'); } catch (e) { return { IG: false, FB: false }; } },
     open(url) { window.open(url, '_blank', 'noopener'); },

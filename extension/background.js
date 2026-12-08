@@ -72,8 +72,9 @@ async function extractPage(opts) {
 
 // ---------- worker window ----------
 // A minimized window with one tab; if a window can't be used, a background tab instead.
-async function currentWorkerTab() {
-  const { worker } = await chrome.storage.session.get('worker');
+async function currentWorkerTab(name = 'main') {
+  const { workers = {} } = await chrome.storage.session.get('workers');
+  const worker = workers[name];
   if (!worker) return null;
   try {
     if (worker.windowId != null) { const [t] = await chrome.tabs.query({ windowId: worker.windowId }); if (t) return t.id; }
@@ -81,15 +82,20 @@ async function currentWorkerTab() {
   } catch (e) {}
   return null;
 }
-async function workerTab(url, state, watch) {
-  const existing = await currentWorkerTab();
+async function setWorker(name, w) {
+  const { workers = {} } = await chrome.storage.session.get('workers');
+  workers[name] = w;
+  await chrome.storage.session.set({ workers });
+}
+async function workerTab(url, state, watch, name = 'main') {
+  const existing = await currentWorkerTab(name);
   if (existing) { watch.setTab(existing); await chrome.tabs.update(existing, { url }); return existing; }
   if (state === 'normal') {
     try {
       const win = await chrome.windows.create({ url, state: 'normal', focused: false, width: 520, height: 820 });
       await sleep(200);
       const [t] = await chrome.tabs.query({ windowId: win.id });
-      if (t) { watch.setTab(t.id, true); await chrome.storage.session.set({ worker: { windowId: win.id } }); return t.id; }
+      if (t) { watch.setTab(t.id, true); await setWorker(name, { windowId: win.id }); return t.id; }
     } catch (e) {}
   }
   // Default: a background tab at the end of the current window. It never takes focus.
@@ -97,7 +103,7 @@ async function workerTab(url, state, watch) {
   try { const w = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }); windowId = w.id; } catch (e) {}
   const tab = await chrome.tabs.create({ url, active: false, ...(windowId ? { windowId } : {}) });
   watch.setTab(tab.id, true);
-  await chrome.storage.session.set({ worker: { tabId: tab.id } });
+  await setWorker(name, { tabId: tab.id });
   return tab.id;
 }
 
@@ -119,22 +125,34 @@ let queue = Promise.resolve();
 function read(args) {
   const job = queue.then(async () => {
     const watch = loadWatcher();
-    let tabId = await workerTab(args.url, args.windowState, watch);
+    const name = args.worker || 'main';
+    let tabId = await workerTab(args.url, args.windowState, watch, name);
     try { await chrome.tabs.update(tabId, { muted: true }); } catch (e) {}
     await watch.promise;
     await sleep(args.waitMs ?? 3500);
-    tabId = (await currentWorkerTab()) || tabId; // the tab can be swapped while loading
+    tabId = (await currentWorkerTab(name)) || tabId; // the tab can be swapped while loading
     const [res] = await chrome.scripting.executeScript({ target: { tabId }, func: extractPage, args: [args] });
     return res.result;
   });
   queue = job.catch(() => {});
   return job;
 }
+// Scroll further on the page that is already open and return everything now on it.
+async function more(args) {
+  const job = queue.then(async () => {
+    const tabId = await currentWorkerTab(args.worker || 'main');
+    if (!tabId) throw new Error('Сторінка для гортання вже закрита');
+    const [res] = await chrome.scripting.executeScript({ target: { tabId }, func: extractPage, args: [{ ...args, waitMs: 0 }] });
+    return res.result;
+  });
+  queue = job.catch(() => {});
+  return job;
+}
 async function releaseWorker() {
-  const { worker } = await chrome.storage.session.get('worker');
-  if (!worker) return;
-  try { if (worker.windowId != null) await chrome.windows.remove(worker.windowId); else await chrome.tabs.remove(worker.tabId); } catch (e) {}
-  await chrome.storage.session.remove('worker');
+  const { workers = {}, worker } = await chrome.storage.session.get(['workers', 'worker']);
+  const all = Object.values(workers).concat(worker ? [worker] : []);
+  for (const w of all) { try { if (w.windowId != null) await chrome.windows.remove(w.windowId); else await chrome.tabs.remove(w.tabId); } catch (e) {} }
+  await chrome.storage.session.remove(['workers', 'worker']);
 }
 
 // ---------- other commands ----------
@@ -158,6 +176,7 @@ async function handle(msg, sender) {
   switch (msg.cmd) {
     case 'ping': return { version: chrome.runtime.getManifest().version };
     case 'read': return read(a);
+    case 'more': return more(a);
     case 'release': return releaseWorker();
     case 'loginStatus': return loginStatus();
     case 'openLogin': await chrome.tabs.create({ url: a.net === 'IG' ? 'https://www.instagram.com/accounts/login/' : 'https://www.facebook.com/login/' }); return true;

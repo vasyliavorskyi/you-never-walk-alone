@@ -74,36 +74,71 @@ const Pages = (() => {
   // The page itself: photo posts in the feed link straight to each photo.
   function fbFeedUrl(handle) { return `https://www.facebook.com/${handle}`; }
 
-  async function grid(resource, { maxScrolls = 6, stopCodes = [], photos = false, videos = true } = {}) {
-    const urls = resource.net === 'IG'
-      ? [`https://www.instagram.com/${resource.handle}/reels/`, `https://www.instagram.com/${resource.handle}/`]
+  function listUrls(resource, { photos, videos }) {
+    return resource.net === 'IG'
+      ? [`https://www.instagram.com/${resource.handle}/reels/`, photos ? `https://www.instagram.com/${resource.handle}/` : null].filter(Boolean)
       : [videos ? fbGridUrl(resource.handle) : null, fbFeedUrl(resource.handle), photos ? fbPhotosUrl(resource.handle) : null].filter(Boolean);
+  }
+  function hrefFor(resource, url) {
+    const fbPage = resource.net === 'FB' && !url.includes('reels');
+    return resource.net === 'IG' ? IG_HREF : fbPage ? `(${FB_PHOTO_HREF}|/reel/\\d+|/videos/\\d+)` : FB_HREF;
+  }
+  function parseAnchors(resource, url, anchors, { photos, videos }) {
+    const fbPage = resource.net === 'FB' && !url.includes('reels');
     const out = [];
-    let loginWall = false;
-    for (const url of urls) {
-      const fbPhotos = resource.net === 'FB' && !url.includes('reels');
-      const p = await read({ url, waitMs: 4000, hrefPattern: resource.net === 'IG' ? IG_HREF : fbPhotos ? `(${FB_PHOTO_HREF}|/reel/\\d+|/videos/\\d+)` : FB_HREF, maxScrolls, stopCodes });
-      for (const [i, a] of p.anchors.entries()) {
-        let m, code, kind;
-        if (resource.net === 'IG') { m = a.href.match(/\/(reel|p)\/([A-Za-z0-9_-]+)/); if (!m) continue; code = m[2]; kind = m[1] === 'p' ? 'photo' : 'video'; }
-        else if (fbPhotos && /\/(reel|videos)\/\d+/.test(a.href)) { if (!videos) continue; m = a.href.match(/\/(?:reel|videos)\/(\d+)/); code = m[1]; kind = 'video'; } // video posts in the feed
-        else if (fbPhotos) { if (!photos) continue; m = a.href.match(/fbid=(\d+)/); if (!m || !a.img || (i === 0 && /set=a\./.test(a.href))) continue; code = m[1]; kind = 'photo'; } // the first album photo is the cover
-        else { m = a.href.match(/\/reel\/(\d+)/); if (!m) continue; code = m[1]; kind = 'video'; }
-        const ex = out.find((o) => o.code === code);
-        if (!ex) out.push({ code, kind, viewsText: a.text, img: a.img });
-        else if (!ex.viewsText && a.text) ex.viewsText = a.text;
-      }
-      if (p.loginForm && !p.anchors.length) { loginWall = true; break; }
-      await jitter(1200, 3000);
+    for (const [i, a] of anchors.entries()) {
+      let m, code, kind;
+      if (resource.net === 'IG') { m = a.href.match(/\/(reel|p)\/([A-Za-z0-9_-]+)/); if (!m) continue; code = m[2]; kind = m[1] === 'p' ? 'photo' : 'video'; }
+      else if (fbPage && /\/(reel|videos)\/\d+/.test(a.href)) { m = a.href.match(/\/(?:reel|videos)\/(\d+)/); code = m[1]; kind = 'video'; } // video posts in the feed
+      else if (fbPage) { m = a.href.match(/fbid=(\d+)/); if (!m || !a.img || (i === 0 && /set=a\./.test(a.href))) continue; code = m[1]; kind = 'photo'; } // the first album photo is the cover
+      else { m = a.href.match(/\/reel\/(\d+)/); if (!m) continue; code = m[1]; kind = 'video'; }
+      if (kind === 'photo' && !photos) continue;
+      if (kind === 'video' && !videos) continue;
+      const ex = out.find((o) => o.code === code);
+      if (!ex) out.push({ code, kind, viewsText: a.text, img: a.img, views: kind === 'video' ? parseCount(a.text) : null });
+      else if (!ex.viewsText && a.text) { ex.viewsText = a.text; ex.views = parseCount(a.text); }
     }
-    for (const it of out) it.views = it.kind === 'video' ? parseCount(it.viewsText) : null;
-    return { items: out, loginWall };
+    return out;
+  }
+
+  // Goes through a page's lists (reels, feed, photos) and keeps scrolling further back.
+  // onBatch(newItems) is called after every step; when it returns true, scanning stops.
+  async function scan(resource, { photos = false, videos = true, windowState = 'tab', maxRounds = 60 } = {}, onBatch) {
+    const seen = new Map();
+    let loginWall = false, stuck = false, rounds = 0;
+    const canMore = !Ext.less(Ext.version(), '1.0.3');
+    for (const url of listUrls(resource, { photos, videos })) {
+      const href = hrefFor(resource, url);
+      let p = await read({ url, waitMs: 4000, hrefPattern: href, maxScrolls: canMore ? 0 : 4, worker: 'list', windowState });
+      if (p.loginForm && !p.anchors.length) { loginWall = true; break; }
+      let still = 0;
+      for (let round = 0; ; round++) {
+        const fresh = parseAnchors(resource, url, p.anchors, { photos, videos }).filter((it) => {
+          const ex = seen.get(it.code);
+          if (ex) { if (ex.views == null && it.views != null) ex.views = it.views; return false; }
+          seen.set(it.code, it); return true;
+        });
+        rounds++;
+        if (fresh.length) { still = 0; if (await onBatch(fresh, { url, round })) return { items: [...seen.values()], loginWall, stuck, rounds, stopped: true }; }
+        else if (++still >= 2) { if (round <= 2 && p.visible === 'hidden') stuck = true; break; }
+        if (!canMore || round >= maxRounds) break;
+        p = await Ext.more({ hrefPattern: href, maxScrolls: 3, worker: 'list' });
+      }
+      await jitter(800, 2000);
+    }
+    return { items: [...seen.values()], loginWall, stuck, rounds, stopped: false };
+  }
+
+  // The first screen only (used for the quick self-check).
+  async function grid(resource, { photos = false, videos = true } = {}) {
+    const r = await scan(resource, { photos, videos, maxRounds: 0 }, async () => false);
+    return { items: r.items, loginWall: r.loginWall };
   }
 
   async function detail(resource, code, kind) {
     if (resource.net === 'IG') {
       const url = `https://www.instagram.com/${resource.handle}/${kind === 'photo' ? 'p' : 'reel'}/${code}/`;
-      const p = await read({ url, waitMs: 3000, patterns: IG_PATTERNS });
+      const p = await read({ url, waitMs: 2500, patterns: IG_PATTERNS, worker: 'post' });
       const desc = p.metas['description'] || p.metas['og:description'] || '';
       let likes = null, comments = null, caption = '';
       if (desc) {
@@ -123,7 +158,7 @@ const Pages = (() => {
     }
     if (kind === 'photo') {
       const url = `https://www.facebook.com/photo.php?fbid=${code}`;
-      const p = await read({ url, waitMs: 3500, textChars: 3000, patterns: FB_PATTERNS });
+      const p = await read({ url, waitMs: 3500, textChars: 3000, patterns: FB_PATTERNS, worker: 'post' });
       let likes = 0, any = false;
       for (const l of p.labels) {
         const mm = l.match(/:\s*([\d\s.,\u00a0]+(?:тис\.?|K|M|млн)?)\s*(людей|людини|людина|people|person)/i);
@@ -138,9 +173,9 @@ const Pages = (() => {
         comments: num(first(p, 'comments')) ?? comments, shares: shares ?? parseCount(first(p, 'shares')), caption: fbCaption(p.text), image: null };
     }
     const url = `https://www.facebook.com/reel/${code}/`;
-    const p = await read({ url, waitMs: 3500, patterns: FB_PATTERNS });
+    const p = await read({ url, waitMs: 2500, patterns: FB_PATTERNS, worker: 'post' });
     const pick = (re) => { const l = p.labels.find((t) => re.test(t)); return l ? parseCount(l.replace(/^[^\d]*/, '')) : null; };
-    await jitter(1500, 3500);
+    await jitter(700, 1800);
     return { url, kind: 'video', duration: num(first(p, 'dur')) || p.durations[0] || null, published: unix(first(p, 'created')),
       likes: num(first(p, 'reactors')) ?? pick(/^(like|подобається|нравится|reactions?)/i), comments: num(first(p, 'comments')) ?? pick(/^(comment|коментар|комментар)/i),
       shares: pick(/^(share|поширити|поделиться)/i) ?? parseCount(first(p, 'shares')), caption: '', image: null };
@@ -199,7 +234,7 @@ const Pages = (() => {
     return Hash.fromUrl(dataUrl);
   }
 
-  return { parseCount, parseFbDate, grid, detail, resolveLink, inspectPage, imageHash };
+  return { parseCount, parseFbDate, grid, scan, detail, resolveLink, inspectPage, imageHash };
 })();
 
 // 64-bit difference hash of an image, using a canvas.

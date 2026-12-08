@@ -52,16 +52,16 @@ class Engine {
   }
 
   // ---------- one full pass ----------
-  async run({ force = false, forceRes = null } = {}) {
+  async run({ force = false, forceRes = null, visible = false } = {}) {
     if (!Ext.available()) { this.setStatus({ running: false, text: 'Розширення не встановлене', error: null }); return; }
     if (Ext.outdated()) { this.setStatus({ running: false, text: 'Оновіть розширення', error: null }); return; }
     if (this.running) { this.again = { force: this.again?.force || force, forceRes: forceRes || this.again?.forceRes }; return; }
     this.running = true;
-    this.setStatus({ running: true, text: 'Починаю оновлення…', error: null, loginWall: [] });
+    this.setStatus({ running: true, text: 'Починаю оновлення…', error: null, loginWall: [], needVisible: false });
     this.log(`Оновлення почалося${force ? ' (вручну)' : ''}. Розширення ${Ext.version()}.`);
     try {
       await this.resolveLinks();
-      await this.search(force, forceRes);
+      await this.search(force, forceRes, visible);
       await this.refreshStats(force);
       await this.closeMonths();
       this.d.settings.lastRun = new Date().toISOString();
@@ -151,7 +151,10 @@ class Engine {
   }
 
   // Look through resources that still have unpublished materials.
-  async search(force, forceRes) {
+  // How far back a material's publication can be: from the start of the previous month.
+  boundFor(m) { const d = new Date(m.addedAt); return new Date(d.getFullYear(), d.getMonth() - 1, 1).getTime(); }
+
+  async search(force, forceRes, visible) {
     const pending = this.d.materials.filter((m) => m.status === 'searching' && !m.link);
     const byRes = {};
     pending.forEach((m) => (byRes[m.resourceId] = byRes[m.resourceId] || []).push(m));
@@ -159,56 +162,63 @@ class Engine {
       const r = this.res(rid);
       if (!r || r.paused) continue;
       try {
-      const scan = this.scanOf(rid);
-      if (!force && rid !== forceRes && scan.lastSearch && Date.now() - new Date(scan.lastSearch) < 2 * 3600000) continue;
-      this.setStatus({ text: `Шукаю публікації: ${r.net} · ${r.name}` });
-      const wantPhotos = byRes[rid].some((m) => m.kind === 'photo');
-      const wantVideos = byRes[rid].some((m) => m.kind !== 'photo');
-      const g = await scraper.grid(r, { maxScrolls: 4, photos: wantPhotos, videos: wantVideos });
-      const nv = g.items.filter((x) => x.kind !== 'photo').length, np = g.items.length - nv;
-      this.log(`${r.net} · ${r.name}: на сторінці видно ${nv} відео і ${np} фото${g.loginWall ? ', але сторінка просить увійти' : ''}.`, g.items.length ? 'info' : 'warn');
-      if (g.loginWall) { this.status.loginWall.push(r.net); continue; }
-      const posts = this.postsOf(rid);
-      const firstScan = !scan.baselineDone;
-      const earliest = Math.min(...byRes[rid].map((m) => new Date(m.addedAt).getTime())) - 2 * DAY;
-      let opened = 0, photos = 0;
-      // Photos: compare thumbnails right away; full stats are read once a photo is matched.
-      for (const it of g.items.filter((x) => x.kind === 'photo')) {
-        if (++photos > 40) break;
-        const p = posts[it.code] || this.savePost(r, it.code, it, { kind: 'photo', url: r.net === 'IG' ? `https://www.instagram.com/${r.handle}/p/${it.code}/` : `https://www.facebook.com/photo.php?fbid=${it.code}`, image: it.img });
-        if (firstScan && !p.detailAt) p.baseline = true;
-        if (!p.imgHash && it.img) { try { p.imgHash = await scraper.imageHash(it.img); } catch (e) {} }
-      }
-      for (const it of g.items.filter((x) => x.kind !== 'photo')) { // newest first
-        const known = posts[it.code];
-        if (known && known.detailAt) { if (it.views != null) known.views = it.views; continue; }
-        if (opened >= 30) break;
-        const det = await scraper.detail(r, it.code, it.kind);
-        opened++;
-        const p = this.savePost(r, it.code, it, det);
-        if (firstScan) p.baseline = true;
-        if (p.published && new Date(p.published).getTime() < earliest) break; // older than anything we look for
-      }
-      scan.baselineDone = true;
-      scan.lastSearch = new Date().toISOString();
-      await this.hashImages(r);
-      this.match(r, byRes[rid]);
-      for (const m of byRes[rid]) {
-        if (m.status !== 'searching') { this.log(`${m.fileName}: знайдено публікацію ${m.post && m.post.url}`); continue; }
-        const ps = Object.values(posts);
-        if (m.kind === 'photo') {
-          const withHash = ps.filter((p) => p.kind === 'photo' && p.imgHash);
-          const bestD = Math.min(99, ...withHash.map((p) => Hash.best(m.hashes || [m.hash], p.imgHash)));
-          this.log(`${m.fileName}: серед ${withHash.length} фото збігу немає${withHash.length ? ` (найближче: відмінність ${bestD} з 64, потрібно ≤ 12)` : ''}.`, 'warn');
-        } else {
-          const ds = ps.filter((p) => p.kind === 'video' && p.duration).map((p) => p.duration);
-          const near = ds.length ? Math.min(...ds.map((d) => Math.abs(d - (m.duration || 0)))) : null;
-          this.log(`${m.fileName} (${(m.duration || 0).toFixed(2)} с): серед ${ds.length} відео з відомою тривалістю збігу немає${near != null ? ` (найближча різниця ${near.toFixed(2)} с)` : ''}.`, 'warn');
+        const scanInfo = this.scanOf(rid);
+        if (!force && rid !== forceRes && scanInfo.lastSearch && Date.now() - new Date(scanInfo.lastSearch) < 2 * 3600000) continue;
+        const mats = byRes[rid];
+        const posts = this.postsOf(rid);
+        const wantPhotos = mats.some((m) => m.kind === 'photo');
+        const wantVideos = mats.some((m) => m.kind !== 'photo');
+        const bound = Math.min(...mats.map((m) => this.boundFor(m)));
+        // Already searched all the way back for these materials: newer posts are at the top.
+        const deep = mats.some((m) => !m.deepDone) || visible;
+        let looked = 0, oldest = Infinity;
+        this.setStatus({ text: `Шукаю публікації: ${r.net} · ${r.name}` });
+        const res = await scraper.scan(r, { photos: wantPhotos, videos: wantVideos, maxRounds: deep ? 60 : 3, windowState: visible ? 'normal' : 'tab' }, async (items) => {
+          for (const it of items) {
+            looked++;
+            if (it.kind === 'photo') {
+              const p = posts[it.code] || this.savePost(r, it.code, it, { kind: 'photo', url: r.net === 'IG' ? `https://www.instagram.com/${r.handle}/p/${it.code}/` : `https://www.facebook.com/photo.php?fbid=${it.code}`, image: it.img });
+              if (!p.imgHash && it.img) { try { p.imgHash = await scraper.imageHash(it.img); } catch (e) {} }
+              if (it.img && !p.image) p.image = it.img;
+            } else {
+              const known = posts[it.code];
+              if (known && known.detailAt && known.duration) { if (it.views != null) known.views = it.views; if (known.published) oldest = Math.min(oldest, new Date(known.published).getTime()); continue; }
+              const det = await scraper.detail(r, it.code, 'video');
+              const p = this.savePost(r, it.code, it, det);
+              if (p.published) oldest = Math.min(oldest, new Date(p.published).getTime());
+            }
+          }
+          this.match(r, mats);
+          await this.store.save(); this.notify('data');
+          const left = mats.filter((m) => m.status === 'searching').length;
+          this.setStatus({ text: `Шукаю: ${r.net} · ${r.name} · переглянуто ${looked} публікацій${left ? `, ще шукаю ${left}` : ''}` });
+          if (!left) return true; // everything found: stop scrolling
+          if (oldest < bound) return true; // went back further than any of these could be
+          return false;
+        });
+        const nv = res.items.filter((x) => x.kind !== 'photo').length, np = res.items.length - nv;
+        this.log(`${r.net} · ${r.name}: переглянуто ${nv} відео і ${np} фото${res.stopped ? '' : ', до кінця доступного'}${res.loginWall ? ', але сторінка просить увійти' : ''}.`, res.items.length ? 'info' : 'warn');
+        if (res.loginWall) { this.status.loginWall.push(r.net); continue; }
+        if (res.stuck && !visible) { this.status.needVisible = true; this.log(`${r.net} · ${r.name}: у фоновій вкладці сторінка не довантажує старші пости. Натисніть «Шукати глибше» на головній.`, 'warn'); }
+        scanInfo.baselineDone = true;
+        scanInfo.lastSearch = new Date().toISOString();
+        for (const m of mats) {
+          if (m.status !== 'searching') { this.log(`${m.fileName}: знайдено публікацію ${m.post && m.post.url}`); continue; }
+          if (deep && !res.stuck) m.deepDone = true;
+          const ps = Object.values(posts);
+          if (m.kind === 'photo') {
+            const withHash = ps.filter((p) => p.kind === 'photo' && p.imgHash);
+            const bestD = Math.min(99, ...withHash.map((p) => Hash.best(m.hashes || [m.hash], p.imgHash)));
+            this.log(`${m.fileName}: серед ${withHash.length} фото збігу немає${withHash.length ? ` (найближче: відмінність ${bestD} з 64, потрібно ≤ 12)` : ''}. Можна «Обрати вручну».`, 'warn');
+          } else {
+            const ds = ps.filter((p) => p.kind === 'video' && p.duration).map((p) => p.duration);
+            const near = ds.length ? Math.min(...ds.map((d) => Math.abs(d - (m.duration || 0)))) : null;
+            this.log(`${m.fileName} (${(m.duration || 0).toFixed(2)} с): серед ${ds.length} відео збігу немає${near != null ? ` (найближча різниця ${near.toFixed(2)} с)` : ''}. Можна «Обрати вручну».`, 'warn');
+          }
         }
-      }
-      const fresh = byRes[rid].filter((m) => m.status !== 'searching' && m.kind === 'photo' && m.post);
-      if (fresh.length) await this.refreshList(fresh);
-      await this.store.save(); this.notify('data');
+        const fresh = mats.filter((m) => m.status !== 'searching' && m.post);
+        if (fresh.length) await this.refreshList(fresh);
+        await this.store.save(); this.notify('data');
       } catch (e) { this.log(`${r.net + " · " + r.name}: помилка: ${e && e.message || e}`, 'error'); }
     }
   }
@@ -224,10 +234,10 @@ class Engine {
   match(r, mats) {
     const posts = Object.values(this.postsOf(r.id));
     const taken = new Set(this.d.materials.filter((m) => m.post && m.resourceId === r.id).map((m) => m.post.code));
-    const tol = r.net === 'IG' ? 0.15 : 0.35;
+    const tol = 0.06; // durations come from the page source with millisecond precision; re-encoding shifts them by a frame at most
     for (const m of mats.sort((a, b) => new Date(a.addedAt) - new Date(b.addedAt))) {
       if (m.status !== 'searching') continue;
-      const after = new Date(m.addedAt).getTime() - 3 * DAY;
+      const after = this.boundFor(m);
       const okDate = (p) => !p.published || new Date(p.published).getTime() >= after;
       let cands;
       if (m.kind === 'video') {
@@ -269,9 +279,11 @@ class Engine {
       const vids = byRes[rid].filter((m) => m.kind !== 'photo');
       const codes = vids.map((m) => m.post.code);
       // Views exist only for videos, and only in the grid; photos need just their own page.
-      const g = codes.length ? await scraper.grid(r, { maxScrolls: 25, stopCodes: codes }) : { items: [], loginWall: false };
-      const missing = codes.filter((c) => !g.items.some((x) => x.code === c));
-      if (g.loginWall || (missing.length && g.items.length <= 12)) this.status.loginWall.push(r.net);
+      // Scroll the reels list until every one of these videos has been seen (views are shown only there).
+      const want = new Set(codes);
+      const g = codes.length ? await scraper.scan(r, { videos: true, photos: false, maxRounds: 60 }, async (items) => { items.forEach((it) => want.delete(it.code)); return want.size === 0; }) : { items: [], loginWall: false };
+      if (g.loginWall) this.status.loginWall.push(r.net);
+      if (want.size) this.log(`${r.net} · ${r.name}: перегляди для ${want.size} старих відео не знайдено у списку, решту даних оновлено.`, 'warn');
       const posts = this.postsOf(rid);
       for (const m of byRes[rid]) {
         const gi = g.items.find((x) => x.code === m.post.code) || { kind: m.kind };

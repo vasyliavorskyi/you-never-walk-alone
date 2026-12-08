@@ -56,7 +56,7 @@ function renderSidebox() {
 function statusBar() {
   const st = S.status;
   const parts = [];
-  if (Ext.outdated()) parts.push(`<div class="status warn"><b>Потрібно оновити розширення до версії ${EXT_LATEST}.</b>&nbsp;Стара версія ${esc(Ext.version())} відкривала окремі вікна, тому збір вимкнено, доки ви не оновите її. <a data-act="extguide">Як оновити (1 хвилина)</a></div>`);
+  if (Ext.outdated()) parts.push(`<div class="status warn"><b>Потрібно оновити розширення до версії ${EXT_LATEST}.</b>&nbsp;Без неї програма не вміє гортати сторінки до старших постів, тому збір вимкнено, доки ви не оновите розширення. <a data-act="extguide">Як оновити (1 хвилина)</a></div>`);
   else if (Ext.available() && verLess(Ext.version(), EXT_LATEST)) parts.push(`<div class="status warn"><b>Є нова версія розширення (${EXT_LATEST}).</b>&nbsp;<a data-act="extguide">Як оновити (1 хвилина)</a></div>`);
   if (!Ext.available()) parts.push(`<div class="status warn"><b>Розширення не встановлене.</b>&nbsp;Без нього сайт не може збирати статистику. <a data-act="extguide">Як встановити (2 хвилини)</a></div>`);
   if (st.running) parts.push(`<div class="status"><div class="spin"></div>${esc(st.text)}</div>`);
@@ -65,6 +65,7 @@ function statusBar() {
   let lastWarn = null;
   if (!st.running) { const lg = api.log(); const k = lg.findIndex((e) => e.text.startsWith('Оновлення почалося')); lastWarn = lg.slice(0, k < 0 ? lg.length : k).reverse().find((e) => e.level !== 'info') || null; }
   if (lastWarn) parts.push(`<div class="status warn">${esc(lastWarn.text)} <a data-act="gosettings">Відкрити журнал</a></div>`);
+  if (st.needVisible && !st.running) parts.push(`<div class="status warn">Facebook або Instagram не довантажують старші пости, поки вкладка у фоні. <a data-act="deeper">Шукати глибше</a>: відкриється окреме вікно на кілька хвилин, нічого в ньому не натискайте.</div>`);
   if (st.error && !st.running) parts.push(`<div class="status warn">Під час оновлення сталася помилка: ${esc(st.error)}. Спробуйте «Оновити зараз».</div>`);
   return parts.join('');
 }
@@ -577,6 +578,7 @@ document.addEventListener('click', async (e) => {
   else if (a === 'wizard') { UI.wiz = 0; renderWizard(); }
   else if (a === 'extguide') openExtGuide();
   else if (a === 'diag') openDiag();
+  else if (a === 'deeper') { api.refresh({ visible: true }); S.status.running = true; S.status.needVisible = false; render(); }
   else if (a === 'pickpost') { closeModal(); toast('Публікацію вибрано, збираю статистику…'); S = await api.pickPost(b.dataset.id, b.dataset.code); render(); }
   else if (a === 'gosettings') { UI.view = 'settings'; render(); }
   else if (a === 'copylog') { navigator.clipboard.writeText(api.log().slice(0, 80).reverse().map((e) => `${e.at} [${e.level}] ${e.text}`).join('\n') + `\nСайт ${S.version}, розширення ${Ext.version() || 'немає'}`); toast('Журнал скопійовано: вставте його в чат'); }
