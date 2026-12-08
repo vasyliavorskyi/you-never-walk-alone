@@ -10,7 +10,7 @@ const api = (() => {
       current: engine.buildReport(cur),
       reports: Object.values(d.reports).sort((a, b) => (a.month < b.month ? 1 : -1)),
       openMonths: [...new Set(d.materials.map((m) => engine.materialMonth(m)))].filter((k) => k < cur && !d.reports[k]).map((k) => engine.buildReport(k)),
-      version: '1.0.0', ext: Ext.version()
+      version: (document.querySelector('meta[name=build]') || {}).content || 'dev', ext: Ext.version()
     };
   }
   return {

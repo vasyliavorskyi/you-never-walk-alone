@@ -32,7 +32,9 @@ jobs:
           (cd build && zip -qr ../site/ynwa-extension-$VERSION.zip ynwa-extension-$VERSION)
           cp site/ynwa-extension-$VERSION.zip site/extension.zip
       - name: Позначаємо версію файлів, щоб браузер не брав старі з кешу
-        run: sed -i "s/__BUILD__/${GITHUB_SHA::7}/g" site/index.html
+        run: |
+          sed -i "s/__BUILD__/${GITHUB_SHA::7}/g" site/index.html
+          echo "{\"build\":\"${GITHUB_SHA::7}\"}" > site/version.json
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

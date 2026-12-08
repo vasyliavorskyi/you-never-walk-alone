@@ -635,6 +635,22 @@ async function refreshLogin() {
   if (l.IG !== UI.login.IG || l.FB !== UI.login.FB) { UI.login = l; if (UI.wiz != null) renderWizard(); else if (UI.view === 'settings') render(); }
 }
 window.addEventListener('focus', refreshLogin);
+
+// The site updates itself: a tab left open for days still gets every fix.
+const BUILD = (document.querySelector('meta[name=build]') || {}).content || 'dev';
+async function checkSiteUpdate() {
+  if (BUILD === 'dev' || BUILD.startsWith('__')) return;
+  try {
+    const v = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then((r) => r.json());
+    if (!v.build || v.build === BUILD) return;
+    const busy = () => (S && S.status && S.status.running) || !$('#modal').hidden;
+    if (!busy()) { location.reload(); return; }
+    toast('Вийшла нова версія сайту: оновлю сторінку, щойно закінчиться поточна дія.');
+    const t = setInterval(() => { if (!busy()) { clearInterval(t); location.reload(); } }, 5000);
+  } catch (e) {}
+}
+window.addEventListener('focus', checkSiteUpdate);
+setInterval(checkSiteUpdate, 10 * 60000);
 api.on('log', () => { if (UI.view === 'settings' && $('#modal').hidden) render(); });
 
 (async () => {
