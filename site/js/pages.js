@@ -20,8 +20,10 @@ const Pages = (() => {
     created: '"creation_time":(\\d{9,11})',
     comments: '"total_comment_count":(\\d+)',
     reactors: '"unified_reactors":\\{"count":(\\d+)',
-    shares: '"share_count_reduced":"([^"]+)"'
+    shares: '"share_count_reduced":"([^"]+)"',
+    thumb: '"preferred_thumbnail":\\{[^}]{0,80}"uri":"([^"]+)"'
   };
+  const unjson = (u) => (u ? u.replace(/\\\//g, '/').replace(/\\u0025/g, '%').replace(/&amp;/g, '&') : null);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const jitter = (a, b) => sleep(a + Math.random() * (b - a));
 
@@ -178,7 +180,7 @@ const Pages = (() => {
     await jitter(700, 1800);
     return { url, kind: 'video', duration: num(first(p, 'dur')) || p.durations[0] || null, published: unix(first(p, 'created')),
       likes: num(first(p, 'reactors')) ?? pick(/^(like|подобається|нравится|reactions?)/i), comments: num(first(p, 'comments')) ?? pick(/^(comment|коментар|комментар)/i),
-      shares: pick(/^(share|поширити|поделиться)/i) ?? parseCount(first(p, 'shares')), caption: '', image: null };
+      shares: pick(/^(share|поширити|поделиться)/i) ?? parseCount(first(p, 'shares')), caption: '', image: unjson(first(p, 'thumb')) };
   }
 
   async function resolveLink(link) {

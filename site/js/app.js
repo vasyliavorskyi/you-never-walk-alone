@@ -372,9 +372,21 @@ function readMeta(f) {
       const v = document.createElement('video');
       v.muted = true; v.preload = 'auto';
       v.onerror = reject;
-      v.onloadedmetadata = () => { f.duration = v.duration; f.width = v.videoWidth; f.height = v.videoHeight; v.currentTime = Math.min(0.5, v.duration / 2); };
+      // Several frames of the video: the cover of a post is usually one of the first frames.
+      let times = [], k = 0;
+      f.frames = [];
+      v.onloadedmetadata = () => {
+        f.duration = v.duration; f.width = v.videoWidth; f.height = v.videoHeight;
+        const D = v.duration;
+        times = [0.05, 0.5, 1, 2, 3, D * 0.25, D * 0.5, D * 0.75].filter((t) => t < D).map((t) => Math.min(t, D - 0.05));
+        v.currentTime = times[0];
+      };
       v.onseeked = () => {
-        f.thumb = snap(v, v.videoWidth, v.videoHeight);
+        const shot = snap(v, v.videoWidth, v.videoHeight);
+        f.frames.push(shot);
+        k++;
+        if (k < times.length) { v.currentTime = times[k]; return; }
+        f.thumb = f.frames[1] || f.frames[0];
         const d = f.duration;
         f.meta = `${Math.floor(d / 60)}:${String(Math.round(d % 60)).padStart(2, '0')} · ${f.width}×${f.height} · ${mb}`;
         resolve();
@@ -395,7 +407,7 @@ function closeModal() { $('#modal').hidden = true; $('#modal').innerHTML = ''; U
 function candHTML(m) {
   if (m.status === 'found') return '';
   const list = api.candidates(m.id);
-  const label = (c) => (m.kind === 'photo' ? (c.score <= 12 ? 'дуже схоже' : c.score <= 20 ? 'схоже' : '') : c.duration && m.duration && Math.abs(c.duration - m.duration) < 0.5 ? 'та сама тривалість' : '');
+  const label = (c) => (c.vis <= 12 ? 'дуже схоже' : c.vis <= 20 ? 'схоже' : '') + (m.kind !== 'photo' && c.duration && m.duration && Math.abs(c.duration - m.duration) < 0.1 ? (c.vis <= 20 ? ' · ' : '') + 'та сама тривалість' : '');
   return `<div class="field"><span class="step">Обрати публікацію вручну</span>
     ${list.length ? `<div class="muted" style="font-weight:400">Останні ${m.kind === 'photo' ? 'фото' : 'відео'} сторінки «${esc(resOf(m.resourceId).name)}», найсхожіші першими. Клацніть свою публікацію.</div>
     <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;max-height:340px;overflow-y:auto;padding:2px">${list.map((c) => `<button class="res" style="flex-direction:column;align-items:stretch;padding:6px;border:2px solid #E3E6EC" data-act="pickpost" data-id="${m.id}" data-code="${esc(c.code)}">
@@ -552,7 +564,7 @@ document.addEventListener('click', async (e) => {
     const A = UI.add, f = A.file;
     if (!f || !f.ready) return;
     b.disabled = true;
-    const r = await api.addMaterials([{ resourceId: A.res, type: TYPES[A.type], kind: f.kind, fileName: f.fileName, hash: await Hash.fromUrl(f.thumb), hashes: await Hash.variants(f.kind === 'photo' ? f.url : f.thumb), size: f.size, duration: f.duration, width: f.width, height: f.height, thumb: f.thumb, link: f.link }]);
+    const r = await api.addMaterials([{ resourceId: A.res, type: TYPES[A.type], kind: f.kind, fileName: f.fileName, hash: await Hash.fromUrl(f.thumb), hashes: f.kind === 'photo' ? await Hash.variants(f.url) : [...new Set((await Promise.all((f.frames || [f.thumb]).map((u) => Hash.variants(u)))).flat())], size: f.size, duration: f.duration, width: f.width, height: f.height, thumb: f.thumb, link: f.link }]);
     S = r.state; A.done = r.ids[0]; S.status.running = true;
     UI.view = 'home'; render(); renderAdd();
   }

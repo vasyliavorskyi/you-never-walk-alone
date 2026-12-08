@@ -123,8 +123,9 @@ class Engine {
   candidates(m) {
     const taken = new Set(this.d.materials.filter((x) => x.post && x.id !== m.id && x.resourceId === m.resourceId).map((x) => x.post.code));
     const list = Object.values(this.postsOf(m.resourceId)).filter((p) => !taken.has(p.code) && (m.kind === 'photo' ? p.kind === 'photo' : p.kind !== 'photo'));
-    const score = (p) => (m.kind === 'photo' ? Hash.best(m.hashes || [m.hash], p.imgHash) : p.duration && m.duration ? Math.abs(p.duration - m.duration) * 10 : 50);
-    return list.map((p) => ({ code: p.code, url: p.url, image: p.image || null, duration: p.duration || null, published: p.published || p.firstSeen, caption: p.caption || '', score: score(p) }))
+    const visOf = (p) => (p.imgHash ? Hash.best(m.hashes || [m.hash], p.imgHash) : 99);
+    const score = (p) => (m.kind === 'photo' ? visOf(p) : Math.min(visOf(p), p.duration && m.duration ? Math.abs(p.duration - m.duration) * 100 : 99));
+    return list.map((p) => ({ code: p.code, url: p.url, image: p.image || null, duration: p.duration || null, published: p.published || p.firstSeen, caption: p.caption || '', score: score(p), vis: visOf(p) }))
       .sort((a, b) => a.score - b.score).slice(0, 30);
   }
   async pickPost(m, code) {
@@ -181,12 +182,27 @@ class Engine {
               if (!p.imgHash && it.img) { try { p.imgHash = await scraper.imageHash(it.img); } catch (e) {} }
               if (it.img && !p.image) p.image = it.img;
             } else {
-              const known = posts[it.code];
-              if (known && known.detailAt && known.duration) { if (it.views != null) known.views = it.views; if (known.published) oldest = Math.min(oldest, new Date(known.published).getTime()); continue; }
-              const det = await scraper.detail(r, it.code, 'video');
-              const p = this.savePost(r, it.code, it, det);
-              if (p.published) oldest = Math.min(oldest, new Date(p.published).getTime());
+              // Videos: hash the cover first; the post page (duration, date) is opened below.
+              const p = posts[it.code] || (posts[it.code] = { code: it.code, kind: 'video', firstSeen: new Date().toISOString(), url: r.net === 'IG' ? `https://www.instagram.com/${r.handle}/reel/${it.code}/` : `https://www.facebook.com/reel/${it.code}/` });
+              if (it.views != null) p.views = it.views;
+              if (it.img && !p.image) p.image = it.img;
+              if (!p.imgHash && p.image) { try { p.imgHash = await scraper.imageHash(p.image); } catch (e) {} }
             }
+          }
+          // Open the post pages: first those whose cover looks like one of the materials, then the rest.
+          const vids = items.filter((it) => it.kind !== 'photo').map((it) => posts[it.code]);
+          const pend = mats.filter((m) => m.status === 'searching' && m.kind !== 'photo');
+          const vis = (p) => Math.min(99, ...pend.map((m) => Hash.best(m.hashes || [m.hash], p.imgHash)));
+          vids.sort((a, b) => vis(a) - vis(b));
+          for (const p of vids) {
+            if (!pend.length) break;
+            if (!(p.detailAt && p.duration)) {
+              const det = await scraper.detail(r, p.code, 'video');
+              this.savePost(r, p.code, { kind: 'video' }, det);
+              if (!p.imgHash && p.image) { try { p.imgHash = await scraper.imageHash(p.image); } catch (e) {} }
+            }
+            if (p.published) oldest = Math.min(oldest, new Date(p.published).getTime());
+            if (vis(p) <= 12) { this.match(r, mats); if (!mats.some((m) => m.status === 'searching' && m.kind !== 'photo')) break; }
           }
           this.match(r, mats);
           await this.store.save(); this.notify('data');
@@ -196,6 +212,7 @@ class Engine {
           if (oldest < bound) return true; // went back further than any of these could be
           return false;
         });
+        this.match(r, mats, true);
         const nv = res.items.filter((x) => x.kind !== 'photo').length, np = res.items.length - nv;
         this.log(`${r.net} · ${r.name}: переглянуто ${nv} відео і ${np} фото${res.stopped ? '' : ', до кінця доступного'}${res.loginWall ? ', але сторінка просить увійти' : ''}.`, res.items.length ? 'info' : 'warn');
         if (res.loginWall) { this.status.loginWall.push(r.net); continue; }
@@ -231,7 +248,8 @@ class Engine {
     }
   }
 
-  match(r, mats) {
+  // final: the scan is over, so weaker matches (same duration, different-looking cover) may be used too.
+  match(r, mats, final = false) {
     const posts = Object.values(this.postsOf(r.id));
     const taken = new Set(this.d.materials.filter((m) => m.post && m.resourceId === r.id).map((m) => m.post.code));
     const tol = 0.06; // durations come from the page source with millisecond precision; re-encoding shifts them by a frame at most
@@ -241,20 +259,33 @@ class Engine {
       const okDate = (p) => !p.published || new Date(p.published).getTime() >= after;
       let cands;
       if (m.kind === 'video') {
-        cands = posts.filter((p) => p.kind === 'video' && p.duration && m.duration && Math.abs(p.duration - m.duration) <= tol && okDate(p) && !taken.has(p.code));
-        if (cands.length > 1 && m.hash) {
-          const byImg = cands.filter((p) => p.imgHash && Hash.best(m.hashes || [m.hash], p.imgHash) <= 12);
-          if (byImg.length) cands = byImg;
-        }
+        // What is in the picture comes first; the duration confirms it.
+        const H = m.hashes || [m.hash];
+        const scored = posts.filter((p) => p.kind === 'video' && okDate(p) && !taken.has(p.code)).map((p) => {
+          const vis = p.imgHash ? Hash.best(H, p.imgHash) : null;
+          const dur = p.duration && m.duration ? Math.abs(p.duration - m.duration) <= tol : null;
+          let level = 0;
+          if (vis != null && vis <= 12 && dur !== false) level = 3;          // same picture, duration agrees or is unknown
+          else if (dur && (vis == null || vis <= 24)) level = 2;              // same duration, picture similar or no cover
+          else if (dur) level = 1;                                             // same duration, cover looks different
+          return { p, vis: vis == null ? 99 : vis, level };
+        }).filter((x) => x.level === 3 || (x.level === 2 && (final || x.vis === 99)) || (x.level === 1 && final)).sort((a, b) => b.level - a.level || a.vis - b.vis);
+        if (scored.length) {
+          const top = scored.filter((x) => x.level === scored[0].level);
+          // Two posts that look the same for this material: let the person check.
+          const unsure = top.length > 1 && (scored[0].level < 3 || top[1].vis - top[0].vis < 4);
+          cands = unsure ? top.map((x) => x.p) : [top[0].p];
+          if (scored[0].level === 1) m.__weak = true;
+        } else cands = [];
       } else {
         const scored = posts.filter((p) => p.kind === 'photo' && p.imgHash && okDate(p) && !taken.has(p.code)).map((p) => ({ p, d: Hash.best(m.hashes || [m.hash], p.imgHash) }));
         const hit = Hash.pick(scored);
         cands = hit ? [hit.p] : [];
       }
       if (!cands.length) continue;
-      if (m.kind === 'video') cands.sort((a, b) => Math.abs((a.duration || 0) - (m.duration || 0)) - Math.abs((b.duration || 0) - (m.duration || 0)));
       const best = cands[0];
-      this.attach(m, best, m.kind === 'video' ? 'duration' : 'image');
+      this.attach(m, best, m.kind === 'video' ? 'video' : 'image');
+      if (m.__weak) { m.status = 'check'; m.note = 'Тривалість збігається, але обкладинка не схожа на кадри відео. Перевірте посилання.'; delete m.__weak; }
       if (cands.length > 1) { m.status = 'check'; m.note = `Знайдено ${cands.length} схожі публікації, перевірте посилання`; }
       taken.add(best.code);
     }
