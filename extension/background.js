@@ -44,6 +44,14 @@ async function extractPage(opts) {
     if (durations.length || !opts.videoWaitMs) break;
     await sleep(400);
   } while (Date.now() < until);
+  // Values the page carries in its own code (duration, date, counts), readable even in a background tab.
+  const found = {};
+  if (opts.patterns) {
+    const src = document.documentElement.innerHTML;
+    for (const [name, pat] of Object.entries(opts.patterns)) {
+      try { const re = new RegExp(pat, 'g'); const out = []; let m; while ((m = re.exec(src)) && out.length < 5) out.push(m[1] ?? m[0]); found[name] = out; } catch (e) { found[name] = []; }
+    }
+  }
   const metas = {};
   document.querySelectorAll('meta[name], meta[property]').forEach((m) => { metas[m.getAttribute('property') || m.getAttribute('name')] = m.content; });
   return {
@@ -56,6 +64,8 @@ async function extractPage(opts) {
     hasVideo: !!document.querySelector('video'),
     labels: [...document.querySelectorAll('[aria-label]')].map((e) => e.getAttribute('aria-label') || '').filter((t) => /\d/.test(t)).slice(0, 80),
     text: (document.body ? document.body.innerText : '').slice(0, opts.textChars || 4000),
+    found,
+    visible: document.visibilityState,
     loginForm: !!document.querySelector('input[name="username"], input[name="email"][type="text"], input#email')
   };
 }
@@ -74,13 +84,18 @@ async function currentWorkerTab() {
 async function workerTab(url, state, watch) {
   const existing = await currentWorkerTab();
   if (existing) { watch.setTab(existing); await chrome.tabs.update(existing, { url }); return existing; }
-  try {
-    const win = await chrome.windows.create({ url, state: state === 'normal' ? 'normal' : 'minimized', focused: false });
-    await sleep(200);
-    const [t] = await chrome.tabs.query({ windowId: win.id });
-    if (t) { watch.setTab(t.id, true); await chrome.storage.session.set({ worker: { windowId: win.id } }); return t.id; }
-  } catch (e) {}
-  const tab = await chrome.tabs.create({ url, active: false });
+  if (state === 'normal') {
+    try {
+      const win = await chrome.windows.create({ url, state: 'normal', focused: false, width: 520, height: 820 });
+      await sleep(200);
+      const [t] = await chrome.tabs.query({ windowId: win.id });
+      if (t) { watch.setTab(t.id, true); await chrome.storage.session.set({ worker: { windowId: win.id } }); return t.id; }
+    } catch (e) {}
+  }
+  // Default: a background tab at the end of the current window. It never takes focus.
+  let windowId;
+  try { const w = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }); windowId = w.id; } catch (e) {}
+  const tab = await chrome.tabs.create({ url, active: false, ...(windowId ? { windowId } : {}) });
   watch.setTab(tab.id, true);
   await chrome.storage.session.set({ worker: { tabId: tab.id } });
   return tab.id;
@@ -171,7 +186,9 @@ chrome.alarms.onAlarm.addListener(async (al) => {
   if (!siteUrl) return;
   const tabs = await chrome.tabs.query({});
   if (tabs.some((t) => t.url && t.url.startsWith(siteUrl))) return; // the site is open and runs itself
-  await chrome.windows.create({ url: siteUrl + '?auto=1', state: 'minimized', focused: false });
+  let windowId;
+  try { windowId = (await chrome.windows.getLastFocused({ windowTypes: ['normal'] })).id; } catch (e) { return; } // no Chrome window open: wait
+  await chrome.tabs.create({ url: siteUrl + '?auto=1', active: false, windowId });
 });
 chrome.action.onClicked.addListener(async () => {
   const { siteUrl } = await chrome.storage.local.get('siteUrl');

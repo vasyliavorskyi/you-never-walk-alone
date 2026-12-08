@@ -20,9 +20,9 @@ const ICON = {
   edit: '<svg viewBox="0 0 24 24" style="width:16px;height:16px"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>'
 };
 
-// Bump when the extension folder changes, so the site asks to update it.
-const EXT_LATEST = '1.0.1';
-const verLess = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; };
+const EXT_LATEST = Ext.LATEST;
+const verLess = Ext.less;
+const EXT_ZIP = `ynwa-extension-${Ext.LATEST}.zip`;
 let S = null;
 const UI = { view: 'home', f: 'all', t: 'all', r: 'all', rep: null, add: null, wiz: null, login: { IG: false, FB: false } };
 
@@ -56,7 +56,8 @@ function renderSidebox() {
 function statusBar() {
   const st = S.status;
   const parts = [];
-  if (Ext.available() && verLess(Ext.version(), EXT_LATEST)) parts.push(`<div class="status warn"><b>Є нова версія розширення (${EXT_LATEST}).</b>&nbsp;<a data-act="extguide">Як оновити (1 хвилина)</a></div>`);
+  if (Ext.outdated()) parts.push(`<div class="status warn"><b>Потрібно оновити розширення до версії ${EXT_LATEST}.</b>&nbsp;Стара версія ${esc(Ext.version())} відкривала окремі вікна, тому збір вимкнено, доки ви не оновите її. <a data-act="extguide">Як оновити (1 хвилина)</a></div>`);
+  else if (Ext.available() && verLess(Ext.version(), EXT_LATEST)) parts.push(`<div class="status warn"><b>Є нова версія розширення (${EXT_LATEST}).</b>&nbsp;<a data-act="extguide">Як оновити (1 хвилина)</a></div>`);
   if (!Ext.available()) parts.push(`<div class="status warn"><b>Розширення не встановлене.</b>&nbsp;Без нього сайт не може збирати статистику. <a data-act="extguide">Як встановити (2 хвилини)</a></div>`);
   if (st.running) parts.push(`<div class="status"><div class="spin"></div>${esc(st.text)}</div>`);
   const walls = [...new Set(st.loginWall || [])];
@@ -234,12 +235,14 @@ function openDiag() {
 // ---------------- extension install guide ----------------
 function extStepsHTML() {
   const ext = Ext.version();
+  const old = Ext.available();
   const steps = [
-    ['Завантажте розширення', `<a class="btn small" href="extension.zip" download>${ICON.dl}Завантажити extension.zip</a> Відкрийте файл у «Завантаженнях»: Mac розпакує його в папку <b>ynwa-extension</b>. Перенесіть цю папку в «Документи» і не видаляйте її: Chrome бере розширення звідти.`],
-    ['Відкрийте сторінку розширень', `Скопіюйте адресу <code>chrome://extensions</code> <button class="btn small" data-act="copyext">Копіювати</button> і вставте її в адресний рядок нової вкладки Chrome.`],
-    ['Увімкніть «Режим розробника»', 'Перемикач у правому верхньому куті сторінки розширень.'],
-    ['Завантажте розпаковане розширення', 'Натисніть «Завантажити розпаковане розширення» (Load unpacked) і оберіть папку <b>ynwa-extension</b>. У списку з’явиться «You never walk alone · помічник» з іконкою серця.'],
-    ['Поверніться сюди й оновіть сторінку', ext ? `<span class="ok">✓ Розширення знайдено (версія ${esc(ext)})</span>` : 'Натисніть ⌘R на цій сторінці. Коли розширення підключиться, тут з’явиться зелена позначка.']
+    ...(old ? [['Видаліть стару версію', `Відкрийте <code>chrome://extensions</code> <button class="btn small" data-act="copyext">Копіювати адресу</button>, знайдіть «You never walk alone · помічник» (зараз версія ${esc(Ext.version())}) і натисніть «Вилучити». Стару папку ynwa-extension можна видалити.`]] : []),
+    ['Завантажте розширення', `<a class="btn small" href="${EXT_ZIP}?v=${Date.now()}" download>${ICON.dl}Завантажити версію ${EXT_LATEST}</a> Відкрийте завантажений файл <b>${EXT_ZIP}</b>: Mac розпакує його в папку <b>ynwa-extension-${EXT_LATEST}</b>. Перенесіть її в «Документи» і не видаляйте: Chrome бере розширення звідти.`],
+    ...(old ? [] : [['Відкрийте сторінку розширень', `Скопіюйте адресу <code>chrome://extensions</code> <button class="btn small" data-act="copyext">Копіювати</button> і вставте її в адресний рядок нової вкладки Chrome.`]]),
+    ['Увімкніть «Режим розробника»', 'Перемикач у правому верхньому куті сторінки розширень (якщо ще не ввімкнений).'],
+    ['Завантажте розпаковане розширення', `Натисніть «Завантажити розпаковане розширення» (Load unpacked) і оберіть папку <b>ynwa-extension-${EXT_LATEST}</b>. Під назвою розширення має бути «Версія ${EXT_LATEST}».`],
+    ['Поверніться сюди й оновіть сторінку', ext && !verLess(ext, EXT_LATEST) ? `<span class="ok">✓ Встановлено актуальну версію ${esc(ext)}</span>` : 'Натисніть ⌘R на цій сторінці. Коли підключиться потрібна версія, тут з’явиться зелена позначка.']
   ];
   return `<div class="tips">${steps.map(([t, d], k) => `<div><i>${k + 1}</i><span><b>${t}.</b> ${d}</span></div>`).join('')}</div>`;
 }
@@ -247,7 +250,7 @@ function openExtGuide() {
   $('#modal').innerHTML = `<div class="dialog narrow" role="dialog" aria-label="Встановлення розширення" style="width:min(640px,100%)">
     <div class="dhead"><div><h2>Встановлення розширення</h2><div class="muted" style="margin-top:2px">Один раз, приблизно 2 хвилини. Без Chrome Web Store і без перевірок.</div></div><button class="x" data-act="close" aria-label="Закрити">${ICON.x}</button></div>
     <div style="padding:18px 24px;overflow-y:auto">${extStepsHTML()}
-      <div class="note" style="margin-top:12px">Chrome іноді нагадуватиме, що увімкнено розширення в режимі розробника. Це нормально, нагадування можна закривати. Коли вийде нова версія розширення, сайт про це скаже: завантажте новий zip, замініть папку і натисніть «Оновити» на сторінці розширень.</div></div>
+      <div class="note" style="margin-top:12px">Chrome іноді нагадуватиме, що увімкнено розширення в режимі розробника. Це нормально, нагадування можна закривати. Під час збору розширення відкриває в кінці рядка вкладок одну тиху вкладку з Instagram або Facebook і саме її закриває. Вона не перемикає вас і не забирає фокус. Не закривайте її вручну, доки триває оновлення.</div></div>
     <div class="dfoot"><span></span><button class="btn primary" data-act="reload">Я встановив, оновити сторінку</button></div></div>`;
   $('#modal').hidden = false;
 }

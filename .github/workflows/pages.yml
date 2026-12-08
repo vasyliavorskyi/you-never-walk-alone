@@ -22,11 +22,15 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - name: Пакуємо розширення в extension.zip
+      - name: Пакуємо розширення (з номером версії в назві)
         run: |
-          mkdir -p build/ynwa-extension
-          cp -r extension/. build/ynwa-extension/
-          (cd build && zip -qr ../site/extension.zip ynwa-extension)
+          VERSION=$(python3 -c "import json;print(json.load(open('extension/manifest.json'))['version'])")
+          SITE=$(grep -o "LATEST = '[0-9.]*'" site/js/ext.js | grep -o "[0-9.]*[0-9]")
+          if [ "$VERSION" != "$SITE" ]; then echo "Версія розширення $VERSION не збігається з Ext.LATEST $SITE у site/js/ext.js"; exit 1; fi
+          mkdir -p build/ynwa-extension-$VERSION
+          cp -r extension/. build/ynwa-extension-$VERSION/
+          (cd build && zip -qr ../site/ynwa-extension-$VERSION.zip ynwa-extension-$VERSION)
+          cp site/ynwa-extension-$VERSION.zip site/extension.zip
       - name: Позначаємо версію файлів, щоб браузер не брав старі з кешу
         run: sed -i "s/__BUILD__/${GITHUB_SHA::7}/g" site/index.html
       - uses: actions/configure-pages@v5

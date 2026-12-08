@@ -54,6 +54,7 @@ class Engine {
   // ---------- one full pass ----------
   async run({ force = false, forceRes = null } = {}) {
     if (!Ext.available()) { this.setStatus({ running: false, text: 'Розширення не встановлене', error: null }); return; }
+    if (Ext.outdated()) { this.setStatus({ running: false, text: 'Оновіть розширення', error: null }); return; }
     if (this.running) { this.again = { force: this.again?.force || force, forceRes: forceRes || this.again?.forceRes }; return; }
     this.running = true;
     this.setStatus({ running: true, text: 'Починаю оновлення…', error: null, loginWall: [] });
@@ -111,7 +112,7 @@ class Engine {
       kind: det.kind || gridItem.kind, url: det.url, duration: det.duration ?? p.duration,
       published: det.published || p.published || null, caption: det.caption || p.caption || '',
       likes: det.likes ?? p.likes, comments: det.comments ?? p.comments, shares: det.shares ?? p.shares,
-      views: gridItem.views ?? p.views ?? null, detailAt: new Date().toISOString()
+      views: gridItem.views ?? det.views ?? p.views ?? null, detailAt: new Date().toISOString()
     });
     if (det.image && !p.imgHash) p.image = det.image;
     posts[code] = p;

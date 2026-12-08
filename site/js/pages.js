@@ -1,9 +1,27 @@
 // How to read Instagram / Facebook pages. Lives on the site, so when Meta changes
 // its pages only this file needs a fix, and the extension stays as it is.
 const Pages = (() => {
-  // A minimized or hidden window does not render lazily loaded posts and videos, so the
-  // extension opens a normal window that does not take focus.
-  const read = (args) => Ext.read({ windowState: 'normal', ...args });
+  // Pages open in a quiet background tab. Durations, dates and counts are taken from the
+  // page's own code, which is there even when the tab is never shown.
+  const read = (args) => Ext.read({ windowState: 'tab', ...args });
+  const first = (p, k) => (p.found && p.found[k] && p.found[k].length ? p.found[k][0] : null);
+  const num = (v) => (v == null ? null : Number(v));
+  const isoDur = (v) => { if (!v) return null; const m = String(v).match(/PT(?:(\d+)H)?(?:(\d+)M)?([\d.]+)S/); return m ? (+(m[1] || 0)) * 3600 + (+(m[2] || 0)) * 60 + parseFloat(m[3]) : null; };
+  const unix = (v) => (v ? new Date(Number(v) * 1000).toISOString() : null);
+  const IG_PATTERNS = {
+    dur: 'mediaPresentationDuration=\\\\*"(PT[0-9HMS.]+)',
+    taken: '"taken_at":(\\d{9,11})',
+    likes: '"like_count":(\\d+)',
+    comments: '"comment_count":(\\d+)',
+    plays: '"(?:ig_play_count|play_count|view_count)":(\\d+)'
+  };
+  const FB_PATTERNS = {
+    dur: '"length_in_second":([0-9.]+)',
+    created: '"creation_time":(\\d{9,11})',
+    comments: '"total_comment_count":(\\d+)',
+    reactors: '"unified_reactors":\\{"count":(\\d+)',
+    shares: '"share_count_reduced":"([^"]+)"'
+  };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const jitter = (a, b) => sleep(a + Math.random() * (b - a));
 
@@ -84,7 +102,7 @@ const Pages = (() => {
   async function detail(resource, code, kind) {
     if (resource.net === 'IG') {
       const url = `https://www.instagram.com/${resource.handle}/${kind === 'photo' ? 'p' : 'reel'}/${code}/`;
-      const p = await read({ url, waitMs: 3000, videoWaitMs: kind === 'photo' ? 0 : 6000 });
+      const p = await read({ url, waitMs: 3000, patterns: IG_PATTERNS });
       const desc = p.metas['description'] || p.metas['og:description'] || '';
       let likes = null, comments = null, caption = '';
       if (desc) {
@@ -97,12 +115,14 @@ const Pages = (() => {
       }
       const times = (p.times || []).slice().sort();
       await jitter(1500, 3500);
-      return { url, kind: p.hasVideo ? 'video' : kind, duration: p.durations[0] || null, published: times.length ? times[times.length - 1] : null,
-        likes, comments, shares: null, caption: caption.slice(0, 200), image: p.metas['og:image'] || null };
+      const dur = isoDur(first(p, 'dur')) || p.durations[0] || null;
+      return { url, kind: dur ? 'video' : kind, duration: dur, published: unix(first(p, 'taken')) || (times.length ? times[times.length - 1] : null),
+        likes: num(first(p, 'likes')) ?? likes, comments: num(first(p, 'comments')) ?? comments, views: num(first(p, 'plays')),
+        shares: null, caption: caption.slice(0, 200), image: p.metas['og:image'] || null };
     }
     if (kind === 'photo') {
       const url = `https://www.facebook.com/photo.php?fbid=${code}`;
-      const p = await read({ url, waitMs: 3500, textChars: 3000 });
+      const p = await read({ url, waitMs: 3500, textChars: 3000, patterns: FB_PATTERNS });
       let likes = 0, any = false;
       for (const l of p.labels) {
         const mm = l.match(/:\s*([\d\s.,\u00a0]+(?:тис\.?|K|M|млн)?)\s*(людей|людини|людина|people|person)/i);
@@ -113,15 +133,16 @@ const Pages = (() => {
       const cm = p.text.match(/(\d[\d\s.,]*\s*(?:тис\.?|K)?)\s*(коментар|comments?)/i);
       const comments = cm ? parseCount(cm[1]) : /немає коментарів|no comments/i.test(p.text) ? 0 : null;
       await jitter(1500, 3500);
-      return { url, kind: 'photo', duration: null, published: parseFbDate(p.text), likes: any ? likes : null, comments, shares, caption: fbCaption(p.text), image: null };
+      return { url, kind: 'photo', duration: null, published: unix(first(p, 'created')) || parseFbDate(p.text), likes: num(first(p, 'reactors')) ?? (any ? likes : null),
+        comments: num(first(p, 'comments')) ?? comments, shares: shares ?? parseCount(first(p, 'shares')), caption: fbCaption(p.text), image: null };
     }
     const url = `https://www.facebook.com/reel/${code}/`;
-    const p = await read({ url, waitMs: 3500, videoWaitMs: 7000 });
+    const p = await read({ url, waitMs: 3500, patterns: FB_PATTERNS });
     const pick = (re) => { const l = p.labels.find((t) => re.test(t)); return l ? parseCount(l.replace(/^[^\d]*/, '')) : null; };
     await jitter(1500, 3500);
-    return { url, kind: 'video', duration: p.durations[0] || null, published: null,
-      likes: pick(/^(like|подобається|нравится|reactions?)/i), comments: pick(/^(comment|коментар|комментар)/i),
-      shares: pick(/^(share|поширити|поделиться)/i), caption: '', image: null };
+    return { url, kind: 'video', duration: num(first(p, 'dur')) || p.durations[0] || null, published: unix(first(p, 'created')),
+      likes: num(first(p, 'reactors')) ?? pick(/^(like|подобається|нравится|reactions?)/i), comments: num(first(p, 'comments')) ?? pick(/^(comment|коментар|комментар)/i),
+      shares: pick(/^(share|поширити|поделиться)/i) ?? parseCount(first(p, 'shares')), caption: '', image: null };
   }
 
   async function resolveLink(link) {
