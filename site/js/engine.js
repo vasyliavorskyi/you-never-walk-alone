@@ -382,7 +382,7 @@ class Engine {
       // Views exist only for videos, and only in the grid; photos need just their own page.
       // Scroll the reels list until every one of these videos has been seen (views are shown only there).
       const want = new Set(codes);
-      const g = codes.length ? await scraper.scan(r, { videos: true, photos: false, maxRounds: 60 }, async (items) => { items.forEach((it) => want.delete(it.code)); return want.size === 0; }) : { items: [], loginWall: false };
+      const g = codes.length ? await scraper.scan(r, { videos: true, photos: false, feed: false, maxRounds: 200 }, async (items) => { items.forEach((it) => { if (it.views != null) want.delete(it.code); }); return want.size === 0; }) : { items: [], loginWall: false };
       if (g.loginWall) this.status.loginWall.push(r.net);
       if (want.size) this.log(`${r.net} · ${r.name}: перегляди для ${want.size} старих відео не знайдено у списку, решту даних оновлено.`, 'warn');
       const posts = this.postsOf(rid);

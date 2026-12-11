@@ -130,7 +130,7 @@ function homeHTML() {
       </div>
     </div>
     ${rows.length ? `<div class="scroll"><table style="min-width:980px">
-      <thead><tr><th>Матеріал</th><th>Тип</th><th>Ресурс</th><th>Посилання</th><th>Опубліковано</th><th class="num">Перегляди</th><th class="num">Лайки</th><th class="num">Коментарі</th><th class="num">Поширення</th><th>Статус</th><th></th></tr></thead>
+      <thead><tr><th>Матеріал</th><th>Тип</th><th>Ресурс</th><th>Посилання</th><th>Опубліковано</th><th class="num">Перегляди</th><th class="num" title="У Facebook — усі реакції разом">Лайки/реакції</th><th class="num">Коментарі</th><th class="num">Поширення</th><th>Статус</th><th></th></tr></thead>
       <tbody>${rows.map(rowHTML).join('')}</tbody></table></div>`
       : `<div class="empty"><b>${counts.all ? 'Нічого не знайдено за цим фільтром' : 'Цього місяця ще немає матеріалів'}</b>${counts.all ? '' : 'Натисніть «Додати матеріал» наприкінці дня, щоб програма почала відстежувати ролики.'}</div>`}
     <div class="foot">Статистика кожного матеріалу оновлюється раз на ${S.settings.refreshDays || 5} днів, від публікації до 1 числа наступного місяця. Тоді звіт закривається і переходить в «Історію звітів».</div>

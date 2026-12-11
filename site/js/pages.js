@@ -78,10 +78,10 @@ const Pages = (() => {
   // The page itself: photo posts in the feed link straight to each photo.
   function fbFeedUrl(handle) { return `https://www.facebook.com/${handle}`; }
 
-  function listUrls(resource, { photos, videos }) {
+  function listUrls(resource, { photos, videos, feed = true }) {
     return resource.net === 'IG'
       ? [`https://www.instagram.com/${resource.handle}/reels/`, photos ? `https://www.instagram.com/${resource.handle}/` : null].filter(Boolean)
-      : [videos ? fbGridUrl(resource.handle) : null, fbFeedUrl(resource.handle), photos ? fbPhotosUrl(resource.handle) : null].filter(Boolean);
+      : [videos ? fbGridUrl(resource.handle) : null, feed ? fbFeedUrl(resource.handle) : null, photos ? fbPhotosUrl(resource.handle) : null].filter(Boolean);
   }
   function hrefFor(resource, url) {
     const fbPage = resource.net === 'FB' && !url.includes('reels');
@@ -99,19 +99,21 @@ const Pages = (() => {
       if (kind === 'photo' && !photos) continue;
       if (kind === 'video' && !videos) continue;
       const ex = out.find((o) => o.code === code);
-      if (!ex) out.push({ code, kind, viewsText: a.text, img: a.img, views: kind === 'video' ? parseCount(a.text) : null });
-      else if (!ex.viewsText && a.text) { ex.viewsText = a.text; ex.views = parseCount(a.text); }
+      const showsViews = kind === 'video' && !fbPage && !(resource.net === 'IG' && !url.includes('/reels/')) && !/\d+\s*(год|хв|дн|тиж|h|m|d|w|hr|min)\b|:\d\d/i.test(a.text || '');
+      const views = showsViews ? parseCount(a.text) : null;
+      if (!ex) out.push({ code, kind, viewsText: a.text, img: a.img, views });
+      else if (ex.views == null && views != null) { ex.viewsText = a.text; ex.views = views; }
     }
     return out;
   }
 
   // Goes through a page's lists (reels, feed, photos) and keeps scrolling further back.
   // onBatch(newItems) is called after every step; when it returns true, scanning stops.
-  async function scan(resource, { photos = false, videos = true, windowState = 'tab', maxRounds = 60 } = {}, onBatch) {
+  async function scan(resource, { photos = false, videos = true, feed = true, windowState = 'tab', maxRounds = 60 } = {}, onBatch) {
     const seen = new Map();
     let loginWall = false, stuck = false, rounds = 0;
     const canMore = !Ext.less(Ext.version(), '1.0.3');
-    for (const url of listUrls(resource, { photos, videos })) {
+    for (const url of listUrls(resource, { photos, videos, feed })) {
       const href = hrefFor(resource, url);
       let p = await read({ url, waitMs: 4000, hrefPattern: href, maxScrolls: canMore ? 0 : 4, worker: 'list', windowState });
       if (p.loginForm && !p.anchors.length) { loginWall = true; break; }

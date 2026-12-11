@@ -20,6 +20,12 @@ const api = (() => {
       window.__engine = engine;
       // Older photo materials: add crop-aware hashes from the stored thumbnail.
       let changed = false;
+      // Facebook views read from the feed were the post's age ("4 год"): drop them and read again from the reels list.
+      if (!Store.data.fixFbViews) {
+        for (const [rid, posts] of Object.entries(Store.data.posts)) if (rid.startsWith('fb:')) for (const p of Object.values(posts)) if (p.kind === 'video') p.views = null;
+        for (const m of Store.data.materials) if (m.resourceId.startsWith('fb:') && m.kind !== 'photo' && m.stats) { m.stats.views = null; m.stats.at = new Date(0).toISOString(); }
+        Store.data.fixFbViews = true; changed = true;
+      }
       // Hashing changed: posts get new hashes on the next search; old frame comparisons are dropped.
       if (Store.data.hashV !== Hash.VERSION) {
         for (const posts of Object.values(Store.data.posts)) for (const p of Object.values(posts)) { delete p.imgHash; delete p.frameDist; }
