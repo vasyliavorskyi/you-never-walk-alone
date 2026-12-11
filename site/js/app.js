@@ -43,10 +43,10 @@ function render() {
 }
 
 function renderSidebox() {
-  const days = S.settings.refreshDays || 5;
+  const hours = S.settings.refreshHours || 5;
   const found = S.materials.filter((m) => m.stats);
   let next = null;
-  found.forEach((m) => { const t = new Date(m.stats.at).getTime() + days * 864e5; if (!next || t < next) next = t; });
+  found.forEach((m) => { const t = new Date(m.stats.at).getTime() + hours * 36e5; if (!next || t < next) next = t; });
   const last = S.settings.lastRun;
   $('#sidebox').innerHTML = S.status.running
     ? `<b>Оновлення триває</b>${esc(S.status.text || '')}`
@@ -133,7 +133,7 @@ function homeHTML() {
       <thead><tr><th>Матеріал</th><th>Тип</th><th>Ресурс</th><th>Посилання</th><th>Опубліковано</th><th class="num">Перегляди</th><th class="num" title="У Facebook — усі реакції разом">Лайки/реакції</th><th class="num">Коментарі</th><th class="num">Поширення</th><th>Статус</th><th></th></tr></thead>
       <tbody>${rows.map(rowHTML).join('')}</tbody></table></div>`
       : `<div class="empty"><b>${counts.all ? 'Нічого не знайдено за цим фільтром' : 'Цього місяця ще немає матеріалів'}</b>${counts.all ? '' : 'Натисніть «Додати матеріал» наприкінці дня, щоб програма почала відстежувати ролики.'}</div>`}
-    <div class="foot">Статистика кожного матеріалу оновлюється раз на ${S.settings.refreshDays || 5} днів, від публікації до 1 числа наступного місяця. Тоді звіт закривається і переходить в «Історію звітів».</div>
+    <div class="foot">Статистика кожного матеріалу оновлюється кожні ${S.settings.refreshHours || 5} год, від публікації до 1 числа наступного місяця. Тоді звіт закривається і переходить в «Історію звітів».</div>
   </section>`;
 }
 const shortUrl = (u) => { const m = u.match(/\/(reel|p)\/([^/?#]+)/); return m ? `${m[1]}/${m[2].slice(0, 12)}` : 'відкрити'; };
@@ -223,7 +223,7 @@ function settingsHTML() {
   <section class="card" style="max-width:760px;margin-bottom:16px"><div class="cardhead"><h2>Оновлення</h2></div>
     <div style="padding:16px 20px;display:flex;flex-direction:column;gap:14px">
       <label class="field">Оновлювати статистику кожні
-        <select data-act="days">${[3, 5, 7].map((d) => `<option value="${d}" ${(s.refreshDays || 5) === d ? 'selected' : ''}>${d} днів</option>`).join('')}</select></label>
+        <select data-act="hours">${[5, 12, 24, 72].map((h) => `<option value="${h}" ${(s.refreshHours || 5) === h ? 'selected' : ''}>${h === 72 ? '3 дні' : h + ' год'}</option>`).join('')}</select></label>
     </div></section>
   <section class="card" style="max-width:760px;margin-bottom:16px"><div class="cardhead"><h2>Резервна копія</h2></div>
     <div style="padding:16px 20px;display:flex;flex-direction:column;gap:12px">
@@ -569,12 +569,12 @@ async function saveNewRes() {
 // ---------------- first-run wizard ----------------
 const WIZ = [
   { s: 'Вітаємо', t: 'Як працює програма', p: 'Наприкінці дня ви додаєте свої відео й фото, а програма сама знаходить їхні публікації, збирає статистику і готує місячний звіт.',
-    tips: ['Натисніть «Додати матеріал», оберіть сторінку і тип контенту, перетягніть файл.', 'Програма знайде публікацію за тривалістю відео або схожістю фото. Якщо посилання вже є, просто вставте його.', 'Кожні 5 днів статистика оновлюється, а 1 числа звіт за минулий місяць закривається.'] },
+    tips: ['Натисніть «Додати матеріал», оберіть сторінку і тип контенту, перетягніть файл.', 'Програма знайде публікацію за тривалістю відео або схожістю фото. Якщо посилання вже є, просто вставте його.', 'Кожні 5 годин статистика оновлюється, а 1 числа звіт за минулий місяць закривається.'] },
   { s: 'Розширення', t: 'Встановіть розширення для Chrome', p: 'Розширення читає сторінки Instagram і Facebook замість вас. Встановлюється один раз, без Chrome Web Store.', tips: [] },
   { s: 'Вхід', t: 'Увійдіть в Instagram і Facebook у Chrome', p: 'Розширення користується вашим звичайним входом у Chrome. Без входу соцмережі ховають частину публікацій. Touch ID і «Продовжити з Facebook» працюють як завжди.', tips: [] },
   { s: 'Ресурси', t: 'Ваші сторінки вже додані', p: '', tips: [] },
   { s: 'Готово', t: 'Усе налаштовано', p: 'Додайте сайт у закладки. Chrome варто тримати відкритим: розширення раз на дві години саме перевіряє нові публікації, навіть коли сайт закритий.',
-    tips: ['Наприкінці дня натискайте «Додати матеріал»: одна сторінка, один тип, один файл.', 'Статистика оновлюється кожні 5 днів, а 1 числа звіт за минулий місяць закривається.', 'Раз на місяць зберігайте резервну копію в «Налаштуваннях». Підказки теж можна відкрити там знову.'] }
+    tips: ['Наприкінці дня натискайте «Додати матеріал»: одна сторінка, один тип, один файл.', 'Статистика оновлюється кожні 5 годин, а 1 числа звіт за минулий місяць закривається.', 'Раз на місяць зберігайте резервну копію в «Налаштуваннях». Підказки теж можна відкрити там знову.'] }
 ];
 function renderWizard() {
   const i = UI.wiz;
@@ -667,7 +667,7 @@ document.addEventListener('change', async (e) => {
   if (a === 't') { UI.t = e.target.value; render(); }
   else if (a === 'nr-self') { UI.nr.self = e.target.checked; }
   else if (a === 'resflag') { const r = S.resources.find((x) => x.id === e.target.dataset.id); S = await api.saveResource({ ...r, [e.target.dataset.k]: e.target.checked }); render(); }
-  else if (a === 'days') { S = await api.settings({ refreshDays: +e.target.value }); render(); }
+  else if (a === 'hours') { S = await api.settings({ refreshHours: +e.target.value }); render(); }
   else if (e.target.id === 'restorefile') {
     const file = e.target.files[0];
     if (file && confirm('Замінити всі поточні дані даними з файлу?')) { try { S = await api.importBackup(file); render(); toast('Дані відновлено'); } catch (err) { toast(err.message); } }

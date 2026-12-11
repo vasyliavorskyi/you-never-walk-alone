@@ -42,7 +42,7 @@ function emptyData() {
     posts: {},
     scans: {},
     reports: {},
-    settings: { onboarded: false, refreshDays: 5, lastRun: null }
+    settings: { onboarded: false, refreshHours: 5, lastRun: null }
   };
 }
 

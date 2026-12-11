@@ -363,9 +363,9 @@ class Engine {
 
   // Refresh every N days from publication until the month's report is closed.
   async refreshStats(force) {
-    const days = this.d.settings.refreshDays || 5;
+    const hours = this.d.settings.refreshHours || 5;
     const open = (m) => !this.d.reports[this.materialMonth(m)];
-    const due = this.d.materials.filter((m) => m.post && open(m) && (force || !m.stats || Date.now() - new Date(m.stats.at) >= days * DAY));
+    const due = this.d.materials.filter((m) => m.post && open(m) && (force || !m.stats || Date.now() - new Date(m.stats.at) >= hours * 3600000));
     await this.refreshList(due);
   }
 
