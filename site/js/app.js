@@ -311,7 +311,7 @@ function renderAdd() {
         <div class="types" role="group" aria-label="Тип контенту">${TYPES.map((t, i) => `<button class="${A.type === i ? 'on' : ''}" aria-pressed="${A.type === i}" data-act="type" data-v="${i}">${t}</button>`).join('')}</div>
         <div class="step">3 · Матеріал для «${esc(sel.net + ' · ' + sel.name)}»</div>
         ${f ? `<div class="frow"><div class="thumb ${f.kind === 'photo' ? 'photo' : ''}" style="background-image:url('${f.thumb || ''}')"></div>
-          <div class="grow"><b>${esc(f.fileName)}</b><div class="muted" style="margin-top:2px">${f.ready ? esc(f.meta) : f.error ? '<span style="color:#B42318">' + esc(f.error) + '</span>' : 'Читаю файл…'}</div>
+          <div class="grow"><b>${esc(f.fileName)}</b><div class="muted" style="margin-top:2px">${f.ready ? esc(f.meta) : f.error ? '<span style="color:#B42318">' + esc(f.error) + '</span>' : f.kind === 'video' ? `Знімаю кадри з відео… ${f.frames ? f.frames.length : 0}` : 'Читаю файл…'}</div>
             <label class="link ${sel.self ? 'self' : ''}">${ICON.link}<input data-act="flink" value="${esc(f.link || '')}" placeholder="${sel.self ? 'Вставте посилання на свою публікацію' : 'Посилання на публікацію (необов’язково)'}" aria-label="Посилання на публікацію"></label></div>
           <button class="btn small" data-act="pick">Замінити</button>
           <button class="iconbtn" data-act="frm" aria-label="Прибрати файл">${ICON.x}</button></div>`
@@ -379,6 +379,7 @@ function setFile(files) {
   readMeta(f).then(() => { f.ready = true; if (UI.add && UI.add.file === f) renderAdd(); }).catch(() => { f.error = 'Не вдалося прочитати файл'; if (UI.add && UI.add.file === f) renderAdd(); });
   renderAdd();
 }
+const pickEven = (arr, n) => (arr.length <= n ? arr : Array.from({ length: n }, (_, i) => arr[Math.round((i * (arr.length - 1)) / (n - 1))]));
 function snap(el, w, h) {
   const c = document.createElement('canvas');
   const scale = Math.min(180 / w, 180 / h);
@@ -399,15 +400,20 @@ function readMeta(f) {
       v.onloadedmetadata = () => {
         f.duration = v.duration; f.width = v.videoWidth; f.height = v.videoHeight;
         const D = v.duration;
-        times = [0.05, 0.5, 1, 2, 3, D * 0.25, D * 0.5, D * 0.75].filter((t) => t < D).map((t) => Math.min(t, D - 0.05));
+        // A frame every half second (at most 80, spread evenly): the cover of a post is always one of the frames.
+        const step = Math.max(0.5, D / 80);
+        times = [0.05];
+        for (let t = step; t < D - 0.05; t += step) times.push(+t.toFixed(2));
         v.currentTime = times[0];
       };
       v.onseeked = () => {
         const shot = snap(v, v.videoWidth, v.videoHeight);
         f.frames.push(shot);
+        if (f.frames.length % 8 === 0 && UI.add && UI.add.file === f) renderAdd();
         k++;
         if (k < times.length) { v.currentTime = times[k]; return; }
-        f.thumb = f.frames[1] || f.frames[0];
+        f.thumb = f.frames[Math.min(1, f.frames.length - 1)];
+        f.frameTimes = times.slice(0, f.frames.length);
         const d = f.duration;
         f.meta = `${Math.floor(d / 60)}:${String(Math.round(d % 60)).padStart(2, '0')} · ${f.width}×${f.height} · ${mb}`;
         resolve();
@@ -428,11 +434,11 @@ function closeModal() { $('#modal').hidden = true; $('#modal').innerHTML = ''; U
 function candHTML(m) {
   if (m.status === 'found') return '';
   const list = api.candidates(m.id);
-  const label = (c) => (c.vis <= 12 ? 'дуже схоже' : c.vis <= 20 ? 'схоже' : '') + (m.kind !== 'photo' && c.duration && m.duration && Math.abs(c.duration - m.duration) < 0.1 ? (c.vis <= 20 ? ' · ' : '') + 'та сама тривалість' : '');
+  const label = (c) => m.kind === 'photo' ? (c.vis <= 12 ? 'дуже схоже' : c.vis <= 20 ? 'схоже' : '') : [c.frames != null && c.frames <= 12 ? 'ті самі кадри' : '', c.duration && m.duration && Math.abs(c.duration - m.duration) < 0.1 ? 'та сама тривалість' : '', c.vis <= 12 ? 'схожа обкладинка' : ''].filter(Boolean).join(' · ');
   return `<div class="field"><span class="step">Обрати публікацію вручну</span>
     ${list.length ? `<div class="muted" style="font-weight:400">Останні ${m.kind === 'photo' ? 'фото' : 'відео'} сторінки «${esc(resOf(m.resourceId).name)}», найсхожіші першими. Клацніть свою публікацію.</div>
     <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;max-height:340px;overflow-y:auto;padding:2px">${list.map((c) => `<button class="res" style="flex-direction:column;align-items:stretch;padding:6px;border:2px solid #E3E6EC" data-act="pickpost" data-id="${m.id}" data-code="${esc(c.code)}">
-      ${c.image ? `<span style="display:block;height:120px;border-radius:8px;background:#EEF0F3 url('${esc(c.image)}') center/cover"></span>` : `<span style="display:flex;height:60px;border-radius:8px;background:#EEF0F3;align-items:center;justify-content:center;font-weight:600">${c.duration ? c.duration.toFixed(1) + ' с' : 'відео'}</span>`}
+      ${c.image ? `<span style="display:block;height:120px;border-radius:8px;background:#EEF0F3 url('${esc(c.image)}') center/cover"></span>` : `<span style="display:flex;height:60px;border-radius:8px;background:#EEF0F3;align-items:center;justify-content:center;font-weight:600">відео</span>`}${m.kind !== 'photo' ? `<span style="font-size:12px;font-weight:600;margin-top:4px">${c.duration ? c.duration.toFixed(2) + ' с' : 'тривалість невідома'} <span class="muted" style="font-weight:400">(твоє: ${m.duration ? m.duration.toFixed(2) : '?'} с)</span></span>` : ''}
       <span class="muted" style="margin-top:4px">${dt(c.published)}</span>${label(c) ? `<span class="self" style="align-self:flex-start">${label(c)}</span>` : ''}
       ${c.caption ? `<span style="font-size:12px;text-align:left;max-height:32px;overflow:hidden">${esc(c.caption)}</span>` : ''}</button>`).join('')}</div>`
     : '<div class="note" style="font-weight:400">Програма ще не переглядала цю сторінку. Натисніть «Оновити зараз» на головній, зачекайте хвилину і відкрийте це вікно знову.</div>'}</div>`;
@@ -585,7 +591,7 @@ document.addEventListener('click', async (e) => {
     const A = UI.add, f = A.file;
     if (!f || !f.ready) return;
     b.disabled = true;
-    const r = await api.addMaterials([{ resourceId: A.res, type: TYPES[A.type], kind: f.kind, fileName: f.fileName, hash: await Hash.fromUrl(f.thumb), hashes: f.kind === 'photo' ? await Hash.variants(f.url) : [...new Set((await Promise.all((f.frames || [f.thumb]).map((u) => Hash.variants(u)))).flat())], size: f.size, duration: f.duration, width: f.width, height: f.height, thumb: f.thumb, link: f.link }]);
+    const r = await api.addMaterials([{ resourceId: A.res, type: TYPES[A.type], kind: f.kind, fileName: f.fileName, hash: await Hash.fromUrl(f.thumb), hashes: f.kind === 'photo' ? await Hash.variants(f.url) : [...new Set((await Promise.all((f.frames || [f.thumb]).map((u) => Hash.variants(u)))).flat())], size: f.size, duration: f.duration, width: f.width, height: f.height, thumb: f.thumb, link: f.link, frameAt: f.kind === 'video' ? await Promise.all(pickEven((f.frames || []).map((u, i) => [u, f.frameTimes[i]]), 10).map(async ([u, t]) => ({ t, h: await Hash.fromUrl(u) }))) : null }]);
     S = r.state; A.done = r.ids[0]; S.status.running = true;
     UI.view = 'home'; render(); renderAdd();
   }

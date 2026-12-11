@@ -20,6 +20,13 @@ const api = (() => {
       window.__engine = engine;
       // Older photo materials: add crop-aware hashes from the stored thumbnail.
       let changed = false;
+      // Hashing changed: posts get new hashes on the next search; old frame comparisons are dropped.
+      if (Store.data.hashV !== Hash.VERSION) {
+        for (const posts of Object.values(Store.data.posts)) for (const p of Object.values(posts)) { delete p.imgHash; delete p.frameDist; }
+        for (const sc of Object.values(Store.data.scans)) sc.lastSearch = null;
+        for (const m of Store.data.materials) if (m.status === 'searching') delete m.deepDone;
+        Store.data.hashV = Hash.VERSION; changed = true;
+      }
       for (const m of Store.data.materials) if (m.kind === 'photo' && m.hashV !== Hash.VERSION && m.thumb) { m.hashes = await Hash.variants(m.thumb); m.hashV = Hash.VERSION; if (m.status === 'searching') { const s = Store.data.scans[m.resourceId]; if (s) s.lastSearch = null; } changed = true; }
       if (changed) await Store.save();
       return engine;

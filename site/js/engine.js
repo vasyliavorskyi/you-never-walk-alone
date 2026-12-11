@@ -40,7 +40,7 @@ class Engine {
         fileName: it.fileName, size: it.size,
         duration: it.duration || null, width: it.width || null, height: it.height || null,
         thumb: it.thumb || null,
-        hash: it.hash || null, hashes: it.hashes || null, hashV: it.hashes ? Hash.VERSION : null,
+        hash: it.hash || null, hashes: it.hashes || null, frameAt: it.frameAt || null, hashV: it.hashes ? Hash.VERSION : null,
         link: (it.link || '').trim() || null,
         addedAt: now, status: 'searching', post: null, stats: null, history: []
       };
@@ -111,7 +111,7 @@ class Engine {
     Object.assign(p, {
       kind: det.kind || gridItem.kind, url: det.url, duration: det.duration ?? p.duration,
       published: det.published || p.published || null, caption: det.caption || p.caption || '',
-      likes: det.likes ?? p.likes, comments: det.comments ?? p.comments, shares: det.shares ?? p.shares,
+      likes: det.likes ?? p.likes, comments: det.comments ?? p.comments, shares: det.shares ?? p.shares, videoUrl: det.videoUrl || p.videoUrl || null,
       views: gridItem.views ?? det.views ?? p.views ?? null, detailAt: new Date().toISOString()
     });
     if (det.image && !p.imgHash) p.image = det.image;
@@ -119,13 +119,27 @@ class Engine {
     return p;
   }
 
+  // Compares the post's own video with the material frame by frame (same seconds).
+  // Saved per material in p.frameDist: small = the same video, large = a different one.
+  async frameCheck(p, m) {
+    p.frameDist = p.frameDist || {};
+    if (p.frameDist[m.id] !== undefined || !m.frameAt || !m.frameAt.length || !p.videoUrl) return p.frameDist[m.id];
+    if (p.duration && m.duration && Math.abs(p.duration - m.duration) > 1.5) return undefined; // clearly a different video
+    try {
+      const frames = await Pages.videoFrameHashes(p.videoUrl, m.frameAt.map((x) => x.t));
+      p.frameDist[m.id] = Hash.framesDistance(m.frameAt, frames);
+    } catch (e) { p.frameDist[m.id] = null; }
+    return p.frameDist[m.id];
+  }
+
   // Posts seen on the material's page, most similar first, for picking by hand.
   candidates(m) {
     const taken = new Set(this.d.materials.filter((x) => x.post && x.id !== m.id && x.resourceId === m.resourceId).map((x) => x.post.code));
     const list = Object.values(this.postsOf(m.resourceId)).filter((p) => !taken.has(p.code) && (m.kind === 'photo' ? p.kind === 'photo' : p.kind !== 'photo'));
     const visOf = (p) => (p.imgHash ? Hash.best(m.hashes || [m.hash], p.imgHash) : 99);
-    const score = (p) => (m.kind === 'photo' ? visOf(p) : Math.min(visOf(p), p.duration && m.duration ? Math.abs(p.duration - m.duration) * 100 : 99));
-    return list.map((p) => ({ code: p.code, url: p.url, image: p.image || null, duration: p.duration || null, published: p.published || p.firstSeen, caption: p.caption || '', score: score(p), vis: visOf(p) }))
+    const frOf = (p) => (p.frameDist && p.frameDist[m.id] != null ? p.frameDist[m.id] : null);
+    const score = (p) => (m.kind === 'photo' ? visOf(p) : frOf(p) != null ? frOf(p) - 100 : p.duration && m.duration ? Math.abs(p.duration - m.duration) * 20 : 60 + visOf(p) / 10);
+    return list.map((p) => ({ code: p.code, url: p.url, image: p.image || null, duration: p.duration || null, published: p.published || p.firstSeen, caption: p.caption || '', score: score(p), vis: visOf(p), frames: frOf(p) }))
       .sort((a, b) => a.score - b.score).slice(0, 30);
   }
   async pickPost(m, code) {
@@ -193,7 +207,7 @@ class Engine {
           const vids = items.filter((it) => it.kind !== 'photo').map((it) => posts[it.code]);
           const pend = mats.filter((m) => m.status === 'searching' && m.kind !== 'photo');
           const vis = (p) => Math.min(99, ...pend.map((m) => Hash.best(m.hashes || [m.hash], p.imgHash)));
-          vids.sort((a, b) => vis(a) - vis(b));
+          vids.sort((a, b) => vis(a) - vis(b)); // a similar cover is checked first; the frames decide
           for (const p of vids) {
             if (!pend.length) break;
             if (!(p.detailAt && p.duration)) {
@@ -202,7 +216,8 @@ class Engine {
               if (!p.imgHash && p.image) { try { p.imgHash = await scraper.imageHash(p.image); } catch (e) {} }
             }
             if (p.published) oldest = Math.min(oldest, new Date(p.published).getTime());
-            if (vis(p) <= 12) { this.match(r, mats); if (!mats.some((m) => m.status === 'searching' && m.kind !== 'photo')) break; }
+            for (const m of pend) if (m.status === 'searching') await this.frameCheck(p, m);
+            if (vis(p) <= 12 || pend.some((m) => p.frameDist && p.frameDist[m.id] != null && p.frameDist[m.id] <= 12)) { this.match(r, mats); if (!mats.some((m) => m.status === 'searching' && m.kind !== 'photo')) break; }
           }
           this.match(r, mats);
           await this.store.save(); this.notify('data');
@@ -231,7 +246,9 @@ class Engine {
           } else {
             const ds = ps.filter((p) => p.kind === 'video' && p.duration).map((p) => p.duration);
             const near = ds.length ? Math.min(...ds.map((d) => Math.abs(d - (m.duration || 0)))) : null;
-            m.searchNote = { at: new Date().toISOString(), text: ds.length ? `Переглянуто ${ds.length} відео на сторінці, схожого немає${near != null ? ` (найближча тривалість відрізняється на ${near.toFixed(2)} с)` : ''}.` : 'На сторінці не видно жодного відео.' };
+            const checked = ps.filter((p) => p.frameDist && p.frameDist[m.id] != null);
+            const bestF = checked.length ? Math.min(...checked.map((p) => p.frameDist[m.id])) : null;
+            m.searchNote = { at: new Date().toISOString(), text: ds.length ? `Переглянуто ${ds.length} відео на сторінці${checked.length ? `, у ${checked.length} з подібною тривалістю порівняно кадри (найближче: відмінність ${bestF} з 64, потрібно ≤ 12)` : near != null ? `, жодного з подібною тривалістю (найближча різниця ${near.toFixed(2)} с)` : ''}. Схожого немає.` : 'На сторінці не видно жодного відео.' };
             this.log(`${m.fileName}: ${m.searchNote.text}`, 'warn');
           }
         }
@@ -266,16 +283,20 @@ class Engine {
         const scored = posts.filter((p) => p.kind === 'video' && okDate(p) && !taken.has(p.code)).map((p) => {
           const vis = p.imgHash ? Hash.best(H, p.imgHash) : null;
           const dur = p.duration && m.duration ? Math.abs(p.duration - m.duration) <= tol : null;
+          const fr = p.frameDist ? p.frameDist[m.id] : null;
           let level = 0;
-          if (vis != null && vis <= 12 && dur !== false) level = 3;          // same picture, duration agrees or is unknown
+          if (fr != null && fr <= 12) level = 4;                               // the post's own video has the same frames: decisive
+          else if (fr != null && fr >= 20) level = 0;                          // frames differ: a different video, whatever the duration or cover
+          else if (fr != null) level = 1;                                      // frames only partly alike: offer it for checking at the end
+          else if (vis != null && vis <= 12 && dur !== false) level = 3;          // same picture, duration agrees or is unknown
           else if (dur && (vis == null || vis <= 24)) level = 2;              // same duration, picture similar or no cover
           else if (dur) level = 1;                                             // same duration, cover looks different
           return { p, vis: vis == null ? 99 : vis, level };
-        }).filter((x) => x.level === 3 || (x.level === 2 && (final || x.vis === 99)) || (x.level === 1 && final)).sort((a, b) => b.level - a.level || a.vis - b.vis);
+        }).filter((x) => x.level >= 3 || (x.level === 2 && (final || x.vis === 99)) || (x.level === 1 && final)).sort((a, b) => b.level - a.level || a.vis - b.vis);
         if (scored.length) {
           const top = scored.filter((x) => x.level === scored[0].level);
           // Two posts that look the same for this material: let the person check.
-          const unsure = top.length > 1 && (scored[0].level < 3 || top[1].vis - top[0].vis < 4);
+          const unsure = top.length > 1 && (scored[0].level < 3 || (scored[0].level === 3 && top[1].vis - top[0].vis < 4));
           cands = unsure ? top.map((x) => x.p) : [top[0].p];
           if (scored[0].level === 1) m.__weak = true;
         } else cands = [];

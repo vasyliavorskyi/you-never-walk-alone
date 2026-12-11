@@ -13,7 +13,8 @@ const Pages = (() => {
     taken: '"taken_at":(\\d{9,11})',
     likes: '"like_count":(\\d+)',
     comments: '"comment_count":(\\d+)',
-    plays: '"(?:ig_play_count|play_count|view_count)":(\\d+)'
+    plays: '"(?:ig_play_count|play_count|view_count)":(\\d+)',
+    video: '"video_versions":\\[\\{"type":\\d+,"url":"([^"]+)"'
   };
   const FB_PATTERNS = {
     dur: '"length_in_second":([0-9.]+)',
@@ -21,7 +22,8 @@ const Pages = (() => {
     comments: '"total_comment_count":(\\d+)',
     reactors: '"unified_reactors":\\{"count":(\\d+)',
     shares: '"share_count_reduced":"([^"]+)"',
-    thumb: '"preferred_thumbnail":\\{[^}]{0,80}"uri":"([^"]+)"'
+    thumb: '"preferred_thumbnail":\\{[^}]{0,80}"uri":"([^"]+)"',
+    video: '"mime_type":"video\\\\\\/mp4","codecs":"[^"]*","base_url":"([^"]+)"'
   };
   const unjson = (u) => (u ? u.replace(/\\\//g, '/').replace(/\\u0025/g, '%').replace(/&amp;/g, '&') : null);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -122,7 +124,7 @@ const Pages = (() => {
         });
         rounds++;
         if (fresh.length) { still = 0; if (await onBatch(fresh, { url, round })) return { items: [...seen.values()], loginWall, stuck, rounds, stopped: true }; }
-        else if (++still >= 2) { if (round <= 2 && p.visible === 'hidden') stuck = true; break; }
+        else if (++still >= 3) { if (round <= 3 && p.visible === 'hidden') stuck = true; break; } // give slow pages a few more tries
         if (!canMore || round >= maxRounds) break;
         p = await Ext.more({ hrefPattern: href, maxScrolls: 3, worker: 'list' });
       }
@@ -155,7 +157,7 @@ const Pages = (() => {
       await jitter(1500, 3500);
       const dur = isoDur(first(p, 'dur')) || p.durations[0] || null;
       return { url, kind: dur ? 'video' : kind, duration: dur, published: unix(first(p, 'taken')) || (times.length ? times[times.length - 1] : null),
-        likes: num(first(p, 'likes')) ?? likes, comments: num(first(p, 'comments')) ?? comments, views: num(first(p, 'plays')),
+        likes: num(first(p, 'likes')) ?? likes, comments: num(first(p, 'comments')) ?? comments, views: num(first(p, 'plays')), videoUrl: unjson(first(p, 'video')),
         shares: null, caption: caption.slice(0, 200), image: p.metas['og:image'] || null };
     }
     if (kind === 'photo') {
@@ -180,7 +182,7 @@ const Pages = (() => {
     await jitter(700, 1800);
     return { url, kind: 'video', duration: num(first(p, 'dur')) || p.durations[0] || null, published: unix(first(p, 'created')),
       likes: num(first(p, 'reactors')) ?? pick(/^(like|подобається|нравится|reactions?)/i), comments: num(first(p, 'comments')) ?? pick(/^(comment|коментар|комментар)/i),
-      shares: pick(/^(share|поширити|поделиться)/i) ?? parseCount(first(p, 'shares')), caption: '', image: unjson(first(p, 'thumb')) };
+      shares: pick(/^(share|поширити|поделиться)/i) ?? parseCount(first(p, 'shares')), caption: '', image: unjson(first(p, 'thumb')), videoUrl: unjson(first(p, 'video')) };
   }
 
   async function resolveLink(link) {
@@ -231,28 +233,54 @@ const Pages = (() => {
     return { net, handle, name: name || handle, followers, url: final.href.split('?')[0] };
   }
 
+  // Downloads a post's video (smallest quality) and hashes its frames at the given seconds.
+  async function videoFrameHashes(url, times) {
+    if (!url) return null;
+    const dataUrl = await Ext.call('fetchImage', { url }, 120000);
+    const blob = await (await fetch(dataUrl)).blob();
+    const src = URL.createObjectURL(blob);
+    try { return await Hash.framesAt(src, times); } finally { URL.revokeObjectURL(src); }
+  }
+
   async function imageHash(url) {
     const dataUrl = await Ext.call('fetchImage', { url });
     return Hash.fromUrl(dataUrl);
   }
 
-  return { parseCount, parseFbDate, grid, scan, detail, resolveLink, inspectPage, imageHash };
+  return { parseCount, parseFbDate, grid, scan, detail, videoFrameHashes, resolveLink, inspectPage, imageHash };
 })();
 
 // 64-bit difference hash of an image, using a canvas.
 const Hash = (() => {
-  // 64-bit difference hash of a rectangle of an image.
-  function rectHash(img, sx, sy, sw, sh) {
-    const c = document.createElement('canvas');
-    c.width = 9; c.height = 8;
-    const g = c.getContext('2d', { willReadFrequently: true });
-    g.drawImage(img, sx, sy, sw, sh, 0, 0, 9, 8);
-    const d = g.getImageData(0, 0, 9, 8).data;
+  // Difference hashes of a rectangle of an image: a coarse 8×8 one and a detailed 16×16 one,
+  // stored together as "coarse:detailed". Both must agree for two pictures to count as the same.
+  function bitsOf(g, w, h) {
+    const d = g.getImageData(0, 0, w, h).data;
     const v = [];
-    for (let i = 0; i < 72; i++) v.push(0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]);
+    for (let i = 0; i < w * h; i++) v.push(0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]);
     let bits = '';
-    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) bits += v[y * 9 + x] > v[y * 9 + x + 1] ? '1' : '0';
-    return BigInt('0b' + bits).toString(16).padStart(16, '0');
+    for (let y = 0; y < h; y++) for (let x = 0; x < w - 1; x++) bits += v[y * w + x] > v[y * w + x + 1] ? '1' : '0';
+    return BigInt('0b' + bits).toString(16).padStart(bits.length / 4, '0');
+  }
+  function rectHash(img, sx, sy, sw, sh) {
+    // Shrink smoothly in steps: going straight to a tiny size picks up noise that differs
+    // between a file and the re-encoded copy a social network shows.
+    const m = document.createElement('canvas');
+    m.width = 68; m.height = 64;
+    const gm = m.getContext('2d');
+    gm.imageSmoothingEnabled = true; gm.imageSmoothingQuality = 'high';
+    gm.fillStyle = '#fff'; gm.fillRect(0, 0, 68, 64); // transparent pictures compare as on white
+    gm.drawImage(img, sx, sy, sw, sh, 0, 0, 68, 64);
+    const out = [];
+    for (const [w, h] of [[9, 8], [17, 16]]) {
+      const c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      const g = c.getContext('2d', { willReadFrequently: true });
+      g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+      g.drawImage(m, 0, 0, w, h);
+      out.push(bitsOf(g, w, h));
+    }
+    return out.join(':');
   }
   const size = (img) => [img.naturalWidth || img.width, img.naturalHeight || img.height];
   function fromImage(img) { const [W, H] = size(img); return rectHash(img, 0, 0, W, H); }
@@ -306,11 +334,13 @@ const Hash = (() => {
   const fromUrl = async (url) => { const im = await load(url); try { return im ? fromImage(im) : null; } catch (e) { return null; } };
   const variants = async (url) => { const im = await load(url); try { return im ? manyHashes(im) : []; } catch (e) { return []; } };
   const best = (hashes, h) => Math.min(99, ...(hashes || []).map((x) => hamming(x, h)));
+  const bitDiff = (a, b) => { let x = BigInt('0x' + a) ^ BigInt('0x' + b), n = 0; while (x) { n += Number(x & 1n); x >>= 1n; } return n; };
+  // Distance on a 0–64 scale. With both hashes present the detailed one must agree too.
   function hamming(a, b) {
     if (!a || !b) return 99;
-    let x = BigInt('0x' + a) ^ BigInt('0x' + b), n = 0;
-    while (x) { n += Number(x & 1n); x >>= 1n; }
-    return n;
+    const [a8, a16] = a.split(':'), [b8, b16] = b.split(':');
+    const d8 = bitDiff(a8, b8);
+    return a16 && b16 ? Math.max(d8, Math.round(bitDiff(a16, b16) / 5)) : d8;
   }
   // A picture counts as found when it is very close, or clearly closer than every other one.
   function pick(scored) {
@@ -322,5 +352,37 @@ const Hash = (() => {
     if (b1.d <= 16 && s.length >= 6 && b2.d - b1.d >= 12) return b1;
     return null;
   }
-  return { fromUrl, variants, best, hamming, pick, VERSION: 2 };
+  // Hashes of a video's frames at the given seconds (whole frame), for frame-by-frame comparison.
+  function framesAt(src, times) {
+    return new Promise((resolve) => {
+      const v = document.createElement('video');
+      v.muted = true; v.preload = 'auto';
+      const out = [];
+      let k = 0;
+      const done = () => { clearTimeout(timer); v.removeAttribute('src'); v.load(); resolve(out); };
+      const timer = setTimeout(done, 60000);
+      const c = document.createElement('canvas');
+      v.onloadedmetadata = () => { if (!times.length) return done(); v.currentTime = Math.min(times[0], v.duration - 0.05); };
+      v.onseeked = () => {
+        try {
+          c.width = 180; c.height = Math.round(180 * v.videoHeight / v.videoWidth) || 320;
+          c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+          out.push({ t: times[k], h: fromImage(c) });
+        } catch (e) {}
+        k++;
+        if (k < times.length && times[k] < v.duration) v.currentTime = Math.min(times[k], v.duration - 0.05); else done();
+      };
+      v.onerror = done;
+      v.src = src;
+    });
+  }
+  // Typical difference between two lists of frame hashes taken at the same seconds.
+  function framesDistance(a, b) {
+    const d = [];
+    for (const x of a || []) { const y = (b || []).find((z) => Math.abs(z.t - x.t) < 0.02); if (y) d.push(hamming(x.h, y.h)); }
+    if (d.length < 3) return null;
+    d.sort((p, q) => p - q);
+    return d[Math.floor(d.length / 2)];
+  }
+  return { fromUrl, variants, best, hamming, pick, framesAt, framesDistance, VERSION: 4 };
 })();
