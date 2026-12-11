@@ -149,7 +149,7 @@ function rowHTML(r) {
     <td style="white-space:nowrap">${esc(r.resource)}</td>
     <td style="white-space:nowrap">${r.url ? `<a data-act="open" data-url="${esc(r.url)}">${esc(shortUrl(r.url))} ↗</a>` : '<span class="muted">—</span>'}</td>
     <td style="white-space:nowrap">${dt(r.published)}</td>
-    <td class="num" style="font-weight:600">${hot ? '<span class="hot">100K+</span>' : ''}${fmt(r.views)}</td>
+    <td class="num" style="font-weight:600">${hot ? '<span class="hot">100K+</span>' : ''}${fmt(r.views)}${m.stats && m.stats.at && new Date(m.stats.at).getTime() > 0 ? `<div class="muted" style="font-weight:400;font-size:11px">станом на ${dt(m.stats.at)}</div>` : m.post ? '<div class="muted" style="font-weight:400;font-size:11px">оновлюється…</div>' : ''}</td>
     <td class="num">${fmt(r.likes)}</td><td class="num">${fmt(r.comments)}</td><td class="num">${fmt(r.shares)}</td>
     <td><span class="st ${r.status}" title="${esc(m.note || '')}">${STATUS[r.status] || r.status}</span>${r.status !== 'found' ? `<div style="margin-top:4px"><a data-act="edit" data-id="${m.id}" style="font-size:12px">Обрати вручну</a></div>` : ''}${m.note ? `<div class="muted" style="max-width:200px;margin-top:4px">${esc(m.note)}</div>` : ''}</td>
     <td style="white-space:nowrap"><button class="iconbtn" title="Змінити" aria-label="Змінити" data-act="edit" data-id="${m.id}">${ICON.edit}</button></td>

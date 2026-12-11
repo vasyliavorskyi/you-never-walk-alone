@@ -20,6 +20,17 @@ const api = (() => {
       window.__engine = engine;
       // Older photo materials: add crop-aware hashes from the stored thumbnail.
       let changed = false;
+      // A new version of the site: re-read the statistics of every open month and search again
+      // for anything not found, so fixes apply to materials that were added before them.
+      const build = (document.querySelector('meta[name=build]') || {}).content || 'dev';
+      if (Store.data.lastBuild !== build && !build.startsWith('__')) {
+        const cur = currentMonth();
+        for (const m of Store.data.materials) {
+          if (m.post && m.stats && !Store.data.reports[engine.materialMonth(m)]) m.stats.at = new Date(0).toISOString();
+          if (m.status === 'searching') { delete m.deepDone; const sc = Store.data.scans[m.resourceId]; if (sc) sc.lastSearch = null; }
+        }
+        Store.data.lastBuild = build; changed = true;
+      }
       // Facebook views read from the feed were the post's age ("4 год"): drop them and read again from the reels list.
       if (!Store.data.fixFbViews) {
         for (const [rid, posts] of Object.entries(Store.data.posts)) if (rid.startsWith('fb:')) for (const p of Object.values(posts)) if (p.kind === 'video') p.views = null;
