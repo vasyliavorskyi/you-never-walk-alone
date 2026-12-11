@@ -82,7 +82,7 @@ function searchPanelHTML() {
       ${st.running ? `<div class="status" style="margin:0"><div class="spin"></div><span>${esc(st.text || 'Готуюсь…')}</span></div>` : ''}
       ${pending.map((m) => { const r = resOf(m.resourceId); return `<div class="frow" style="align-items:center">
         <div class="thumb ${m.kind === 'photo' ? 'photo' : ''}" style="background-image:url('${m.thumb || ''}')"></div>
-        <div class="grow"><b>${esc(m.fileName)}</b> <span class="muted">· ${esc(r.net + ' · ' + r.name)} · ${m.kind === 'photo' ? 'фото' : 'відео'}</span>
+        <div class="grow"><b>${esc(m.fileName)}</b> <span class="muted">· ${esc(r.net + ' · ' + r.name)} · ${m.kind === 'photo' ? 'фото' : 'відео'}</span>${m.ocrText ? `<div style="font-size:12px;margin-top:2px">Напис: «${esc(m.ocrText.slice(0, 120))}»</div>` : ''}
           <div style="font-size:13px;margin-top:3px;color:${m.status === 'check' ? '#8A4B00' : '#3B404B'}">${m.status === 'check' ? esc(m.note || 'Знайдено, але варто перевірити.') : st.running ? 'Шукаю…' : m.searchNote ? esc(m.searchNote.text) : 'Ще не шукали.'}</div></div>
         <button class="btn small ${m.status === 'check' ? '' : 'primary'}" data-act="edit" data-id="${m.id}">${m.status === 'check' ? 'Перевірити' : 'Обрати вручну'}</button></div>`; }).join('')}
       ${events.length ? `<details ${st.running ? 'open' : ''}><summary class="muted" style="cursor:pointer">Що робила програма під час ${st.running ? 'цього' : 'останнього'} пошуку</summary>
@@ -312,6 +312,7 @@ function renderAdd() {
         <div class="step">3 · Матеріал для «${esc(sel.net + ' · ' + sel.name)}»</div>
         ${f ? `<div class="frow"><div class="thumb ${f.kind === 'photo' ? 'photo' : ''}" style="background-image:url('${f.thumb || ''}')"></div>
           <div class="grow"><b>${esc(f.fileName)}</b><div class="muted" style="margin-top:2px">${f.ready ? esc(f.meta) : f.error ? '<span style="color:#B42318">' + esc(f.error) + '</span>' : f.kind === 'video' ? `Знімаю кадри з відео… ${f.frames ? f.frames.length : 0}` : 'Читаю файл…'}</div>
+            ${f.ready ? `<div style="margin-top:8px;font-size:13px;padding:8px 10px;border-radius:8px;background:#F4F5F7">${f.ocrState === 'done' ? (f.ocrText ? `<b>Напис:</b> «${esc(f.ocrText.slice(0, 160))}»` : '<span class="muted">Напис на матеріалі не знайдено, програма шукатиме за картинкою.</span>') : '<span class="muted">Читаю напис на матеріалі… (перший раз до хвилини)</span>'}</div>` : ''}
             <label class="link ${sel.self ? 'self' : ''}">${ICON.link}<input data-act="flink" value="${esc(f.link || '')}" placeholder="${sel.self ? 'Вставте посилання на свою публікацію' : 'Посилання на публікацію (необов’язково)'}" aria-label="Посилання на публікацію"></label></div>
           <button class="btn small" data-act="pick">Замінити</button>
           <button class="iconbtn" data-act="frm" aria-label="Прибрати файл">${ICON.x}</button></div>`
@@ -376,10 +377,34 @@ function setFile(files) {
   if (!isVideo && !isImg) { toast(`${file.name}: це не відео і не фото`); return; }
   const f = { fileName: file.name, url: URL.createObjectURL(file), size: file.size, kind: isVideo ? 'video' : 'photo', link: A.file ? A.file.link : '', ready: false };
   A.file = f;
-  readMeta(f).then(() => { f.ready = true; if (UI.add && UI.add.file === f) renderAdd(); }).catch(() => { f.error = 'Не вдалося прочитати файл'; if (UI.add && UI.add.file === f) renderAdd(); });
+  readMeta(f).then(() => { f.ready = true; readText(f); if (UI.add && UI.add.file === f) renderAdd(); }).catch(() => { f.error = 'Не вдалося прочитати файл'; if (UI.add && UI.add.file === f) renderAdd(); });
   renderAdd();
 }
 const pickEven = (arr, n) => (arr.length <= n ? arr : Array.from({ length: n }, (_, i) => arr[Math.round((i * (arr.length - 1)) / (n - 1))]));
+function snapBig(el, w, h) {
+  const c = document.createElement('canvas');
+  const k = Math.min(1, 900 / w);
+  c.width = Math.round(w * k); c.height = Math.round(h * k);
+  c.getContext('2d').drawImage(el, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.9);
+}
+// Reads the caption text on the material (in the page's language plus English).
+function readText(f) {
+  const langs = OCR.langsOf(resOf(UI.add.res));
+  f.ocrState = 'reading';
+  f.ocrPromise = (async () => {
+    const shots = f.kind === 'photo' ? [f.url] : (f.ocrShots || []);
+    const texts = [];
+    for (const u of shots) texts.push(await OCR.read(u, langs));
+    // keep the longest reading, and add words the other frames saw
+    texts.sort((a, b) => b.length - a.length);
+    const base = texts[0] || '';
+    const extra = [...new Set(texts.slice(1).flatMap((t) => OCR.words(t)))].filter((w) => !OCR.words(base).includes(w));
+    f.ocrText = [base, ...extra].join(' ').trim();
+    f.ocrState = 'done';
+    if (UI.add && UI.add.file === f) renderAdd();
+  })();
+}
 function snap(el, w, h) {
   const c = document.createElement('canvas');
   const scale = Math.min(180 / w, 180 / h);
@@ -404,10 +429,15 @@ function readMeta(f) {
         const step = Math.max(0.5, D / 80);
         times = [0.05];
         for (let t = step; t < D - 0.05; t += step) times.push(+t.toFixed(2));
+        // three larger frames for reading the caption text
+        const near = (x) => times.reduce((b, t, i) => (Math.abs(t - x) < Math.abs(times[b] - x) ? i : b), 0);
+        f.ocrIdx = [...new Set([near(1), near(D * 0.35), near(D * 0.7)])];
+        f.ocrShots = [];
         v.currentTime = times[0];
       };
       v.onseeked = () => {
         const shot = snap(v, v.videoWidth, v.videoHeight);
+        if (f.ocrIdx && f.ocrIdx.includes(f.frames.length)) f.ocrShots.push(snapBig(v, v.videoWidth, v.videoHeight));
         f.frames.push(shot);
         if (f.frames.length % 8 === 0 && UI.add && UI.add.file === f) renderAdd();
         k++;
@@ -434,7 +464,7 @@ function closeModal() { $('#modal').hidden = true; $('#modal').innerHTML = ''; U
 function candHTML(m) {
   if (m.status === 'found') return '';
   const list = api.candidates(m.id);
-  const label = (c) => m.kind === 'photo' ? (c.vis <= 12 ? 'дуже схоже' : c.vis <= 20 ? 'схоже' : '') : [c.frames != null && c.frames <= 12 ? 'ті самі кадри' : '', c.duration && m.duration && Math.abs(c.duration - m.duration) < 0.1 ? 'та сама тривалість' : '', c.vis <= 12 ? 'схожа обкладинка' : ''].filter(Boolean).join(' · ');
+  const label = (c) => (c.text != null && c.text >= 0.7 ? 'той самий напис · ' : '') + (m.kind === 'photo' ? (c.vis <= 12 ? 'дуже схоже' : c.vis <= 20 ? 'схоже' : '') : [c.frames != null && c.frames <= 12 ? 'ті самі кадри' : '', c.duration && m.duration && Math.abs(c.duration - m.duration) < 0.1 ? 'та сама тривалість' : '', c.vis <= 12 ? 'схожа обкладинка' : ''].filter(Boolean).join(' · '));
   return `<div class="field"><span class="step">Обрати публікацію вручну</span>
     ${list.length ? `<div class="muted" style="font-weight:400">Останні ${m.kind === 'photo' ? 'фото' : 'відео'} сторінки «${esc(resOf(m.resourceId).name)}», найсхожіші першими. Клацніть свою публікацію.</div>
     <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;max-height:340px;overflow-y:auto;padding:2px">${list.map((c) => `<button class="res" style="flex-direction:column;align-items:stretch;padding:6px;border:2px solid #E3E6EC" data-act="pickpost" data-id="${m.id}" data-code="${esc(c.code)}">
@@ -591,7 +621,8 @@ document.addEventListener('click', async (e) => {
     const A = UI.add, f = A.file;
     if (!f || !f.ready) return;
     b.disabled = true;
-    const r = await api.addMaterials([{ resourceId: A.res, type: TYPES[A.type], kind: f.kind, fileName: f.fileName, hash: await Hash.fromUrl(f.thumb), hashes: f.kind === 'photo' ? await Hash.variants(f.url) : [...new Set((await Promise.all((f.frames || [f.thumb]).map((u) => Hash.variants(u)))).flat())], size: f.size, duration: f.duration, width: f.width, height: f.height, thumb: f.thumb, link: f.link, frameAt: f.kind === 'video' ? await Promise.all(pickEven((f.frames || []).map((u, i) => [u, f.frameTimes[i]]), 10).map(async ([u, t]) => ({ t, h: await Hash.fromUrl(u) }))) : null }]);
+    if (f.ocrPromise) { b.textContent = 'Дочитую напис…'; await f.ocrPromise; }
+    const r = await api.addMaterials([{ resourceId: A.res, type: TYPES[A.type], kind: f.kind, fileName: f.fileName, hash: await Hash.fromUrl(f.thumb), hashes: f.kind === 'photo' ? await Hash.variants(f.url) : [...new Set((await Promise.all((f.frames || [f.thumb]).map((u) => Hash.variants(u)))).flat())], size: f.size, duration: f.duration, width: f.width, height: f.height, thumb: f.thumb, link: f.link, ocrText: f.ocrText || '', frameAt: f.kind === 'video' ? await Promise.all(pickEven((f.frames || []).map((u, i) => [u, f.frameTimes[i]]), 10).map(async ([u, t]) => ({ t, h: await Hash.fromUrl(u) }))) : null }]);
     S = r.state; A.done = r.ids[0]; S.status.running = true;
     UI.view = 'home'; render(); renderAdd();
   }

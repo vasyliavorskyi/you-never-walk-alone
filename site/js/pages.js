@@ -242,12 +242,20 @@ const Pages = (() => {
     try { return await Hash.framesAt(src, times); } finally { URL.revokeObjectURL(src); }
   }
 
+  // Downloads a post's picture once and returns its fingerprint and, when asked, its text.
+  async function imageInfo(url, withText, langs) {
+    const dataUrl = await Ext.call('fetchImage', { url });
+    const hash = await Hash.fromUrl(dataUrl);
+    const text = withText ? await OCR.read(dataUrl, langs) : null;
+    return { hash, text };
+  }
+
   async function imageHash(url) {
     const dataUrl = await Ext.call('fetchImage', { url });
     return Hash.fromUrl(dataUrl);
   }
 
-  return { parseCount, parseFbDate, grid, scan, detail, videoFrameHashes, resolveLink, inspectPage, imageHash };
+  return { parseCount, parseFbDate, grid, scan, detail, videoFrameHashes, imageInfo, resolveLink, inspectPage, imageHash };
 })();
 
 // 64-bit difference hash of an image, using a canvas.

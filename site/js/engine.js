@@ -40,7 +40,8 @@ class Engine {
         fileName: it.fileName, size: it.size,
         duration: it.duration || null, width: it.width || null, height: it.height || null,
         thumb: it.thumb || null,
-        hash: it.hash || null, hashes: it.hashes || null, frameAt: it.frameAt || null, hashV: it.hashes ? Hash.VERSION : null,
+        hash: it.hash || null, hashes: it.hashes || null, frameAt: it.frameAt || null,
+        ocrText: it.ocrText || '', ocrWords: OCR.words(it.ocrText || ''), hashV: it.hashes ? Hash.VERSION : null,
         link: (it.link || '').trim() || null,
         addedAt: now, status: 'searching', post: null, stats: null, history: []
       };
@@ -119,6 +120,19 @@ class Engine {
     return p;
   }
 
+  // Fingerprint and caption text of a post's picture (photo or video cover), downloaded once.
+  async analyse(p, url, wantText, langs) {
+    if (!url) return;
+    const needHash = !p.imgHash, needText = wantText && p.ocr == null;
+    if (!needHash && !needText) return;
+    try {
+      const info = await scraper.imageInfo(url, needText, langs);
+      if (needHash && info.hash) p.imgHash = info.hash;
+      if (needText) p.ocr = info.text || '';
+    } catch (e) { if (needText) p.ocr = ''; }
+  }
+  textSim(m, p) { return m.ocrWords && m.ocrWords.length >= 3 ? OCR.similarity(m.ocrWords, `${p.ocr || ''} ${p.caption || ''}`) : null; }
+
   // Compares the post's own video with the material frame by frame (same seconds).
   // Saved per material in p.frameDist: small = the same video, large = a different one.
   async frameCheck(p, m) {
@@ -138,8 +152,9 @@ class Engine {
     const list = Object.values(this.postsOf(m.resourceId)).filter((p) => !taken.has(p.code) && (m.kind === 'photo' ? p.kind === 'photo' : p.kind !== 'photo'));
     const visOf = (p) => (p.imgHash ? Hash.best(m.hashes || [m.hash], p.imgHash) : 99);
     const frOf = (p) => (p.frameDist && p.frameDist[m.id] != null ? p.frameDist[m.id] : null);
+    const txOf = (p) => this.textSim(m, p);
     const score = (p) => (m.kind === 'photo' ? visOf(p) : frOf(p) != null ? frOf(p) - 100 : p.duration && m.duration ? Math.abs(p.duration - m.duration) * 20 : 60 + visOf(p) / 10);
-    return list.map((p) => ({ code: p.code, url: p.url, image: p.image || null, duration: p.duration || null, published: p.published || p.firstSeen, caption: p.caption || '', score: score(p), vis: visOf(p), frames: frOf(p) }))
+    return list.map((p) => ({ code: p.code, url: p.url, image: p.image || null, duration: p.duration || null, published: p.published || p.firstSeen, caption: p.caption || p.ocr || '', score: score(p) - 200 * (txOf(p) || 0), vis: visOf(p), frames: frOf(p), text: txOf(p) }))
       .sort((a, b) => a.score - b.score).slice(0, 30);
   }
   async pickPost(m, code) {
@@ -184,6 +199,7 @@ class Engine {
         const wantPhotos = mats.some((m) => m.kind === 'photo');
         const wantVideos = mats.some((m) => m.kind !== 'photo');
         const bound = Math.min(...mats.map((m) => this.boundFor(m)));
+        const wantText = mats.some((m) => m.ocrWords && m.ocrWords.length >= 3);
         // Already searched all the way back for these materials: newer posts are at the top.
         const deep = mats.some((m) => !m.deepDone) || visible;
         let looked = 0, oldest = Infinity;
@@ -193,31 +209,31 @@ class Engine {
             looked++;
             if (it.kind === 'photo') {
               const p = posts[it.code] || this.savePost(r, it.code, it, { kind: 'photo', url: r.net === 'IG' ? `https://www.instagram.com/${r.handle}/p/${it.code}/` : `https://www.facebook.com/photo.php?fbid=${it.code}`, image: it.img });
-              if (!p.imgHash && it.img) { try { p.imgHash = await scraper.imageHash(it.img); } catch (e) {} }
               if (it.img && !p.image) p.image = it.img;
+              await this.analyse(p, it.img || p.image, wantText, OCR.langsOf(r));
             } else {
               // Videos: hash the cover first; the post page (duration, date) is opened below.
               const p = posts[it.code] || (posts[it.code] = { code: it.code, kind: 'video', firstSeen: new Date().toISOString(), url: r.net === 'IG' ? `https://www.instagram.com/${r.handle}/reel/${it.code}/` : `https://www.facebook.com/reel/${it.code}/` });
               if (it.views != null) p.views = it.views;
               if (it.img && !p.image) p.image = it.img;
-              if (!p.imgHash && p.image) { try { p.imgHash = await scraper.imageHash(p.image); } catch (e) {} }
+              await this.analyse(p, p.image, wantText, OCR.langsOf(r));
             }
           }
           // Open the post pages: first those whose cover looks like one of the materials, then the rest.
           const vids = items.filter((it) => it.kind !== 'photo').map((it) => posts[it.code]);
           const pend = mats.filter((m) => m.status === 'searching' && m.kind !== 'photo');
-          const vis = (p) => Math.min(99, ...pend.map((m) => Hash.best(m.hashes || [m.hash], p.imgHash)));
+          const vis = (p) => Math.min(99, ...pend.map((m) => Hash.best(m.hashes || [m.hash], p.imgHash) - 40 * (this.textSim(m, p) || 0)));
           vids.sort((a, b) => vis(a) - vis(b)); // a similar cover is checked first; the frames decide
           for (const p of vids) {
             if (!pend.length) break;
             if (!(p.detailAt && p.duration)) {
               const det = await scraper.detail(r, p.code, 'video');
               this.savePost(r, p.code, { kind: 'video' }, det);
-              if (!p.imgHash && p.image) { try { p.imgHash = await scraper.imageHash(p.image); } catch (e) {} }
+              await this.analyse(p, p.image, wantText, OCR.langsOf(r));
             }
             if (p.published) oldest = Math.min(oldest, new Date(p.published).getTime());
             for (const m of pend) if (m.status === 'searching') await this.frameCheck(p, m);
-            if (vis(p) <= 12 || pend.some((m) => p.frameDist && p.frameDist[m.id] != null && p.frameDist[m.id] <= 12)) { this.match(r, mats); if (!mats.some((m) => m.status === 'searching' && m.kind !== 'photo')) break; }
+            if (vis(p) <= 12 || pend.some((m) => (p.frameDist && p.frameDist[m.id] != null && p.frameDist[m.id] <= 12) || (this.textSim(m, p) || 0) >= 0.7)) { this.match(r, mats); if (!mats.some((m) => m.status === 'searching' && m.kind !== 'photo')) break; }
           }
           this.match(r, mats);
           await this.store.save(); this.notify('data');
@@ -284,13 +300,16 @@ class Engine {
           const vis = p.imgHash ? Hash.best(H, p.imgHash) : null;
           const dur = p.duration && m.duration ? Math.abs(p.duration - m.duration) <= tol : null;
           const fr = p.frameDist ? p.frameDist[m.id] : null;
+          const tx = this.textSim(m, p);
           let level = 0;
-          if (fr != null && fr <= 12) level = 4;                               // the post's own video has the same frames: decisive
+          if (tx != null && tx >= 0.7 && !(fr != null && fr >= 25)) level = 5;     // the same unique caption on the video
+          else if (fr != null && fr <= 12) level = 4;                               // the post's own video has the same frames: decisive
           else if (fr != null && fr >= 20) level = 0;                          // frames differ: a different video, whatever the duration or cover
           else if (fr != null) level = 1;                                      // frames only partly alike: offer it for checking at the end
           else if (vis != null && vis <= 12 && dur !== false) level = 3;          // same picture, duration agrees or is unknown
           else if (dur && (vis == null || vis <= 24)) level = 2;              // same duration, picture similar or no cover
           else if (dur) level = 1;                                             // same duration, cover looks different
+          if (level >= 3 && tx != null && tx < 0.2 && (p.ocr || '').split(' ').length >= 3) level = 0; // a different caption: not this one
           return { p, vis: vis == null ? 99 : vis, level };
         }).filter((x) => x.level >= 3 || (x.level === 2 && (final || x.vis === 99)) || (x.level === 1 && final)).sort((a, b) => b.level - a.level || a.vis - b.vis);
         if (scored.length) {
@@ -301,9 +320,17 @@ class Engine {
           if (scored[0].level === 1) m.__weak = true;
         } else cands = [];
       } else {
-        const scored = posts.filter((p) => p.kind === 'photo' && p.imgHash && okDate(p) && !taken.has(p.code)).map((p) => ({ p, d: Hash.best(m.hashes || [m.hash], p.imgHash) }));
-        const hit = Hash.pick(scored);
-        cands = hit ? [hit.p] : [];
+        const all = posts.filter((p) => p.kind === 'photo' && okDate(p) && !taken.has(p.code));
+        // The caption on the picture is unique: a clear text match decides.
+        const byText = all.map((p) => ({ p, t: this.textSim(m, p) })).filter((x) => x.t != null && x.t >= 0.7).sort((a, b) => b.t - a.t);
+        if (byText.length && (byText.length === 1 || byText[0].t - byText[1].t >= 0.15)) cands = [byText[0].p];
+        else {
+          // Otherwise the picture, but not when its caption is clearly a different one.
+          const scored = all.filter((p) => p.imgHash).map((p) => ({ p, d: Hash.best(m.hashes || [m.hash], p.imgHash) }))
+            .filter((x) => { const t = this.textSim(m, x.p); return !(t != null && t < 0.2 && (x.p.ocr || '').split(' ').length >= 3); });
+          const hit = Hash.pick(scored);
+          cands = hit ? [hit.p] : byText.length ? byText.map((x) => x.p) : [];
+        }
       }
       if (!cands.length) continue;
       const best = cands[0];
