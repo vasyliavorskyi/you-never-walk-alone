@@ -181,8 +181,8 @@ class Engine {
   }
 
   // Look through resources that still have unpublished materials.
-  // How far back a material's publication can be: from the start of the previous month.
-  boundFor(m) { const d = new Date(m.addedAt); return new Date(d.getFullYear(), d.getMonth() - 1, 1).getTime(); }
+  // How far back a material's publication can be: up to six months before it was added.
+  boundFor(m) { const d = new Date(m.addedAt); return new Date(d.getFullYear(), d.getMonth() - 6, 1).getTime(); }
 
   async search(force, forceRes, visible) {
     const pending = this.d.materials.filter((m) => m.status === 'searching' && !m.link);
@@ -204,7 +204,7 @@ class Engine {
         const deep = mats.some((m) => !m.deepDone) || visible;
         let looked = 0, oldest = Infinity;
         this.setStatus({ text: `Шукаю публікації: ${r.net} · ${r.name}` });
-        const res = await scraper.scan(r, { photos: wantPhotos, videos: wantVideos, maxRounds: deep ? 60 : 3, windowState: visible ? 'normal' : 'tab' }, async (items) => {
+        const res = await scraper.scan(r, { photos: wantPhotos, videos: wantVideos, maxRounds: deep ? 200 : 3, windowState: visible ? 'normal' : 'tab' }, async (items) => {
           for (const it of items) {
             looked++;
             if (it.kind === 'photo') {
@@ -224,8 +224,11 @@ class Engine {
           const pend = mats.filter((m) => m.status === 'searching' && m.kind !== 'photo');
           const vis = (p) => Math.min(99, ...pend.map((m) => Hash.best(m.hashes || [m.hash], p.imgHash) - 40 * (this.textSim(m, p) || 0)));
           vids.sort((a, b) => vis(a) - vis(b)); // a similar cover is checked first; the frames decide
+          // While scrolling, open only posts whose cover or caption looks like a material (the cover is always a frame).
+          const plausible = (p) => !p.imgHash || pend.some((m) => Hash.best(m.hashes || [m.hash], p.imgHash) <= 22 || (this.textSim(m, p) || 0) >= 0.4);
           for (const p of vids) {
             if (!pend.length) break;
+            if (!plausible(p)) continue;
             if (!(p.detailAt && p.duration)) {
               const det = await scraper.detail(r, p.code, 'video');
               this.savePost(r, p.code, { kind: 'video' }, det);
@@ -243,6 +246,23 @@ class Engine {
           if (oldest < bound) return true; // went back further than any of these could be
           return false;
         });
+        if (mats.some((m) => m.status === 'searching' && m.kind !== 'photo')) {
+          const pendV = mats.filter((m) => m.status === 'searching' && m.kind !== 'photo');
+          const rest = Object.values(posts).filter((p) => p.kind === 'video' && !(p.detailAt && p.duration))
+            .sort((a, b) => Math.min(...pendV.map((m) => Hash.best(m.hashes || [m.hash], a.imgHash))) - Math.min(...pendV.map((m) => Hash.best(m.hashes || [m.hash], b.imgHash))))
+            .slice(0, 80);
+          let n = 0;
+          for (const p of rest) {
+            this.setStatus({ text: `Перевіряю решту відео: ${r.net} · ${r.name} · ${++n} з ${rest.length}` });
+            const det = await scraper.detail(r, p.code, 'video');
+            this.savePost(r, p.code, { kind: 'video' }, det);
+            await this.analyse(p, p.image, wantText, OCR.langsOf(r));
+            for (const m of pendV) if (m.status === 'searching') await this.frameCheck(p, m);
+            this.match(r, mats);
+            if (!pendV.some((m) => m.status === 'searching')) break;
+          }
+          await this.store.save();
+        }
         this.match(r, mats, true);
         const nv = res.items.filter((x) => x.kind !== 'photo').length, np = res.items.length - nv;
         this.log(`${r.net} · ${r.name}: переглянуто ${nv} відео і ${np} фото${res.stopped ? '' : ', до кінця доступного'}${res.loginWall ? ', але сторінка просить увійти' : ''}.`, res.items.length ? 'info' : 'warn');

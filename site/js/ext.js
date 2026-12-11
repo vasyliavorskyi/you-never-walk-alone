@@ -24,8 +24,8 @@ const Ext = (() => {
   }
   function available() { return !!(version || document.documentElement.dataset.ynwaExt); }
   // Bump together with extension/manifest.json (the publish workflow checks they match).
-  const LATEST = '1.0.3';
-  const MIN = '1.0.3'; // needed: quiet background tabs (1.0.2) and scrolling further back (1.0.3)
+  const LATEST = '1.0.4';
+  const MIN = '1.0.4'; // needed: quiet background tabs (1.0.2), scrolling further back (1.0.3), keeping the list tab awake (1.0.4)
   const less = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; };
   return {
     LATEST, MIN, less,

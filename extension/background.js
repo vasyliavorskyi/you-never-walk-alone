@@ -70,6 +70,35 @@ async function extractPage(opts) {
   };
 }
 
+// ---------- keeping a background tab awake ----------
+// Chrome stops drawing tabs that are not on screen, and Facebook / Instagram then never load
+// older posts however far the page is scrolled. While a list is being scrolled, the tab gets a
+// stream of tiny screenshots requested through Chrome's debugging interface, which keeps it drawn.
+// Chrome shows a bar at the top while this is on; it goes away when the search ends.
+const awake = new Set();
+chrome.debugger.onEvent.addListener((src, method, params) => {
+  if (method === 'Page.screencastFrame') chrome.debugger.sendCommand(src, 'Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {});
+});
+chrome.debugger.onDetach.addListener((src) => awake.delete(src.tabId));
+async function keepAwake(tabId) {
+  if (awake.has(tabId)) return;
+  try {
+    await chrome.debugger.attach({ tabId }, '1.3');
+    awake.add(tabId);
+    const t = { tabId };
+    await chrome.debugger.sendCommand(t, 'Page.enable');
+    await chrome.debugger.sendCommand(t, 'Page.setWebLifecycleState', { state: 'active' }).catch(() => {});
+    await chrome.debugger.sendCommand(t, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
+    await chrome.debugger.sendCommand(t, 'Page.startScreencast', { format: 'jpeg', quality: 5, maxWidth: 160, maxHeight: 160, everyNthFrame: 2 });
+  } catch (e) { /* not available (e.g. the person declined): scrolling still tries without it */ }
+}
+async function letSleep(tabId) {
+  if (!awake.has(tabId)) return;
+  awake.delete(tabId);
+  try { await chrome.debugger.sendCommand({ tabId }, 'Page.stopScreencast'); } catch (e) {}
+  try { await chrome.debugger.detach({ tabId }); } catch (e) {}
+}
+
 // ---------- worker window ----------
 // A minimized window with one tab; if a window can't be used, a background tab instead.
 async function currentWorkerTab(name = 'main') {
@@ -129,6 +158,7 @@ function read(args) {
     let tabId = await workerTab(args.url, args.windowState, watch, name);
     try { await chrome.tabs.update(tabId, { muted: true }); } catch (e) {}
     await watch.promise;
+    if (name === 'list') await keepAwake(tabId);
     await sleep(args.waitMs ?? 3500);
     tabId = (await currentWorkerTab(name)) || tabId; // the tab can be swapped while loading
     const [res] = await chrome.scripting.executeScript({ target: { tabId }, func: extractPage, args: [args] });
@@ -142,6 +172,7 @@ async function more(args) {
   const job = queue.then(async () => {
     const tabId = await currentWorkerTab(args.worker || 'main');
     if (!tabId) throw new Error('Сторінка для гортання вже закрита');
+    await keepAwake(tabId);
     const [res] = await chrome.scripting.executeScript({ target: { tabId }, func: extractPage, args: [{ ...args, waitMs: 0 }] });
     return res.result;
   });
@@ -151,6 +182,7 @@ async function more(args) {
 async function releaseWorker() {
   const { workers = {}, worker } = await chrome.storage.session.get(['workers', 'worker']);
   const all = Object.values(workers).concat(worker ? [worker] : []);
+  for (const id of [...awake]) await letSleep(id);
   for (const w of all) { try { if (w.windowId != null) await chrome.windows.remove(w.windowId); else await chrome.tabs.remove(w.tabId); } catch (e) {} }
   await chrome.storage.session.remove(['workers', 'worker']);
 }
